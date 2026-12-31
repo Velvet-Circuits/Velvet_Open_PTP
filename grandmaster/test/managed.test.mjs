@@ -6,7 +6,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {defaultManaged,renderManaged,parseManaged,editManaged,phcArgs,ptpArgs,MANAGED_CONFIG,MANAGED_UNIT} from '../managed-model.mjs';
-import {superviseManaged,phcStartupReady,managedMasterReady,managedMasterProblem,managedVerificationArgs,grandmasterSettingsCommand} from '../managed-engine.mjs';
+import {superviseManaged,phcStartupReady,managedMasterReady,managedMasterProblem,managedVerificationArgs,grandmasterSettingsCommand,chronyMonitorArgs,createChronyMonitor} from '../managed-engine.mjs';
 import {inspectAdopted,buildMigrationProfile,switchDashboardEnv,verifyManagedLive} from '../migration-model.mjs';
 import {createAdminManager} from '../admin-manager.mjs';
 import {parsePhcSamples} from '../monitor.mjs';
@@ -42,6 +42,28 @@ test('LinuxPTP read-only UDS rejects the port properties GET; root verification 
   assert.deepEqual(managedVerificationArgs(config),['-u','-b','0','-d','10','-s','/var/run/ptp4l','GET DEFAULT_DATA_SET','GET PORT_DATA_SET','GET PORT_PROPERTIES_NP','GET TIME_PROPERTIES_DATA_SET']);
   const script=await readFile(new URL('../deploy/migrate-adopted-grandmaster.sh',import.meta.url),'utf8');
   assert.match(script,/query\(\)\{ \/usr\/sbin\/pmc -u -b 0 -d "\$domain" -s \/var\/run\/ptp4l 'GET DEFAULT_DATA_SET' 'GET PORT_DATA_SET' 'GET PORT_PROPERTIES_NP' 'GET TIME_PROPERTIES_DATA_SET'/);
+});
+test('Chrony 4.8+ monitoring stays within the restricted root service and uses only fixed localhost queries',async()=>{
+  const version='chronyc (chrony) version 4.8 (+READLINE +SECHASH +IPV6)';
+  assert.deepEqual(chronyMonitorArgs(version,'tracking'),['-u','root','-h','127.0.0.1','-n','tracking']);
+  assert.deepEqual(chronyMonitorArgs('chronyc (chrony) version 4.5','tracking'),['-h','127.0.0.1','-n','tracking']);
+  assert.throws(()=>chronyMonitorArgs(version,'makestep'),/Unsupported Chrony monitoring action/);
+  const calls=[];const m=createChronyMonitor(async(file,args)=>{calls.push([file,args]);return {ok:true,stdout:args[0]==='-v'?version:args.includes('tracking')?'Leap status : Normal\n':'try: 1, refid: C0000201, correction: 0.000010000\n'};});
+  assert.deepEqual(await m.readiness(),{problem:null,leap:'Normal'});
+  assert.deepEqual(calls.map(c=>c[1]),[['-v'],['-u','root','-h','127.0.0.1','-n','waitsync','30','0.001','0','2'],['-u','root','-h','127.0.0.1','-n','tracking']]);
+  await m.query('tracking');assert.equal(calls.filter(c=>c[1][0]==='-v').length,1);
+  const blocked=createChronyMonitor(async(_f,args)=>args[0]==='-v'?{ok:true,stdout:version}:{ok:false,stderr:'setgroups() failed : Operation not permitted'});
+  assert.match((await blocked.readiness()).problem,/setgroups\(\) failed/);
+  const leap=createChronyMonitor(async(_f,args)=>({ok:true,stdout:args[0]==='-v'?version:args.includes('tracking')?'Leap status : Insert second\n':''}));
+  assert.equal((await leap.readiness()).leap,'Insert second');assert.match((await leap.readiness()).problem,/Insert second/);
+});
+test('migration includes an explicit verified retry path and runs the Chrony runtime check before interruption',async()=>{
+  const script=await readFile(new URL('../deploy/migrate-adopted-grandmaster.sh',import.meta.url),'utf8');
+  assert.match(script,/\[\[ "\$\(cat "\$state\/phase"\)" == rolled-back \]\]/);
+  assert.match(script,/cmp -s "\$newconfig" "\$state\/managed.conf"/);
+  assert.match(script,/cmp -s "\$units\/\$new" "\$root\/deploy\/\$new"/);
+  assert.match(script,/--check-chrony \|\| fail/);
+  assert.ok(script.indexOf('\ncheck_chrony_runtime\nphase switching')!==-1);
 });
 const adopted='[global]\ndomainNumber 10\npriority1 128\npriority2 128\nclockClass 248\nclockAccuracy 0xFE\nnetwork_transport UDPv4\ndelay_mechanism E2E\ntime_stamping hardware\ntwoStepFlag 1\nptp_minor_version 0\nlogAnnounceInterval 1\nlogSyncInterval 0\nlogMinDelayReqInterval 0\nignore_transport_specific 1\n[eth0]\nserverOnly 1\n';
 test('migration imports the strict NTP-backed adopted profile and preserves transport-specific behavior',()=>{
