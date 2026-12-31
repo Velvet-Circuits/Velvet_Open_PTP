@@ -1,0 +1,82 @@
+const $ = id => document.getElementById(id);
+const dash = '—';
+const present = value => value === null || value === undefined || value === '' ? dash : String(value);
+const number = (value, decimals = 2, suffix = '') => typeof value === 'number' && Number.isFinite(value) ? `${value.toFixed(decimals)}${suffix}` : dash;
+const yesNo = (value, known = true) => known ? (value ? 'Yes' : 'No') : dash;
+let lastSnapshot = null, history = [], busy = false;
+
+function value(id, text, tone) { const el = $(id); el.textContent = present(text); el.classList.remove('good', 'warn', 'bad'); if (tone) el.classList.add(tone); }
+function fields(id, pairs) {
+  $(id).replaceChildren(...pairs.flatMap(([label, val]) => { const dt = document.createElement('dt'), dd = document.createElement('dd'); dt.textContent = label; dd.textContent = present(val); return [dt, dd]; }));
+}
+function table(id, rows, columns) {
+  const body = $(id);
+  if (!rows.length) { const tr = document.createElement('tr'), td = document.createElement('td'); td.colSpan = columns; td.textContent = 'No data available'; tr.append(td); body.replaceChildren(tr); return; }
+  body.replaceChildren(...rows.map(row => { const tr = document.createElement('tr'); row.forEach(cell => { const td = document.createElement('td'); td.textContent = present(cell); tr.append(td); }); return tr; }));
+}
+function list(id, rows, diagnostic = false) {
+  $(id).replaceChildren(...(rows.length ? rows : [{ name: 'No data available', state: 'unknown' }]).map(row => {
+    const item = document.createElement('div'), label = document.createElement('span'), status = document.createElement('span'); item.className = diagnostic ? 'diagnostic-row' : 'service-row'; label.textContent = row.name;
+    if (row.message) { const small = document.createElement('small'); small.textContent = row.message; label.append(small); }
+    status.textContent = row.state; status.className = `status-label ${['active','ok'].includes(row.state) ? 'good' : row.state === 'failed' ? 'bad' : 'warn'}`; item.append(label, status); return item;
+  }));
+}
+function render(snapshot, meta) {
+  lastSnapshot = snapshot; $('download').disabled = false;
+  const p = snapshot.ptp || {}, ntp = snapshot.ntp || {}, hw = snapshot.hardware || {}, phc = snapshot.phc, g = snapshot.config?.global || {}, stamp = Date.parse(snapshot.timestamp);
+  const old = !Number.isFinite(stamp) || Date.now() - stamp > Math.max(45000, (meta.intervalMs || 10000) + 20000) || !!meta.lastFailure;
+  $('sample-status').textContent = `Last sample ${Number.isFinite(stamp) ? new Date(stamp).toLocaleString() : 'unknown'}${old ? ' · stale or monitor error' : ''}`;
+  const master = p.available && p.state === 'MASTER';
+  value('overall', old ? 'STALE' : master && ntp.synchronized ? 'RUNNING' : 'CHECK STATUS', old || !master || !ntp.synchronized ? 'warn' : 'good');
+  value('metric-state', p.available ? p.state : 'Unavailable', master && !old ? 'good' : 'warn');
+  value('metric-domain', `Domain ${present(p.domain)}${p.domainSource === 'configured' ? ' (configured)' : ''}`);
+  value('metric-ntp', !ntp.available ? 'Unavailable' : ntp.synchronized ? 'Synchronized' : 'Unsynchronized', ntp.synchronized && !old ? 'good' : 'warn');
+  value('metric-stratum', `Stratum ${present(ntp.stratum)}${ntp.selected ? ' · ' + ntp.selected : ''}`);
+  value('metric-phc', phc ? number(phc.offsetNs, 0, ' ns') : dash);
+  value('metric-phc-note', phc ? `Servo s${phc.servoState}, ${new Date(phc.sampledAt).toLocaleTimeString()}` : 'No recent phc2sys sample');
+  const capable = hw.available && hw.txHardware && hw.rxHardware && hw.rawHardware;
+  value('metric-hw', !hw.available ? 'Unknown' : capable ? 'Supported' : 'Limited', capable ? 'good' : 'warn');
+  value('metric-interface', `Interface ${present(hw.interface)}`);
+  fields('ptp-fields', [['Clock identity', p.clockIdentity], ['Domain', p.domain == null ? dash : `${p.domain} (${p.domainSource})`], ['Clock class', p.clockClass], ['Clock accuracy code', p.clockAccuracy], ['Priority 1 / 2', p.priority1 == null ? dash : `${p.priority1} / ${present(p.priority2)}`], ['UTC offset', p.utcOffset == null ? dash : `${p.utcOffset} s`], ['UTC offset valid', p.utcOffsetValid], ['PTP timescale', p.ptpTimescale], ['Time traceable', p.timeTraceable], ['Frequency traceable', p.frequencyTraceable]]);
+  fields('config-fields', [['Network transport', g.network_transport], ['Delay mechanism', g.delay_mechanism], ['Timestamping mode', g.time_stamping], ['Clock mode', g.twoStepFlag == null ? dash : g.twoStepFlag === '1' ? 'Two-step' : 'One-step'], ['Sync log interval', g.logSyncInterval], ['Announce log interval', g.logAnnounceInterval], ['Min delay request log interval', g.logMinDelayReqInterval], ['PTP minor version', g.ptp_minor_version], ['Transport specific', g.transportSpecific], ['Read-only socket', g.uds_ro_address]]);
+  $('config-note').textContent = snapshot.config ? `${snapshot.config.path} · selected global settings including defaults; not a live configuration editor.` : 'Configuration file unavailable.';
+  table('ports-body', (p.ports || []).map(x => [x.identity, x.interface, x.state, x.timestamping]), 4);
+  fields('ntp-fields', [['Reference ID', ntp.reference], ['Selected source', ntp.selected], ['Stratum', ntp.stratum], ['Leap status', ntp.leap], ['System time vs NTP', number(ntp.systemOffsetSec == null ? null : ntp.systemOffsetSec * 1e6, 2, ' µs')], ['Last offset', number(ntp.lastOffsetSec == null ? null : ntp.lastOffsetSec * 1e6, 2, ' µs')], ['RMS offset', number(ntp.rmsOffsetSec == null ? null : ntp.rmsOffsetSec * 1e6, 2, ' µs')], ['Root dispersion', number(ntp.rootDispersionSec == null ? null : ntp.rootDispersionSec * 1e6, 2, ' µs')], ['Reference time UTC', ntp.refTime]]);
+  const sourceState = { '*': 'Selected', '+': 'Combined', '-': 'Not combined', '?': 'Unreachable / undecided', x: 'Falseticker', '~': 'Variable' };
+  table('sources-body', (ntp.sources || []).map(x => [x.address, sourceState[x.state] || x.state, x.stratum, x.reach, x.lastRx]), 5);
+  list('services-list', (snapshot.services || []).map(x => ({ name: x.id, state: x.load === 'not-found' ? 'not installed' : x.active || 'unknown' })));
+  fields('hardware-fields', [['Network interface', hw.interface], ['Link state', hw.link], ['PHC device', hw.phcDevice], ['Hardware TX capability', yesNo(hw.txHardware, hw.available)], ['Hardware RX capability', yesNo(hw.rxHardware, hw.available)], ['Raw hardware clock capability', yesNo(hw.rawHardware, hw.available)]]);
+  list('diagnostics-list', (snapshot.diagnostics || []).map(x => ({ name: x.name, state: x.status, message: x.message })), true);
+}
+
+function chart(id, field, color, unit) {
+  const c = $(id), ctx = c.getContext('2d'), width = c.clientWidth, height = c.clientHeight;
+  if (!width || !height) return;
+  const dpr = Math.min(window.devicePixelRatio || 1, 2); c.width = width * dpr; c.height = height * dpr; ctx.scale(dpr, dpr);
+  const points = history.map((p, index) => ({ index, value: p[field] })).filter(p => Number.isFinite(p.value));
+  ctx.font = '11px system-ui'; ctx.fillStyle = '#9a9daf';
+  if (!points.length) { ctx.textAlign = 'center'; ctx.fillText('No measurements available', width / 2, height / 2); return; }
+  const left = 58, right = 12, top = 13, bottom = 23, w = Math.max(1, width - left - right), h = height - top - bottom;
+  const bound = Math.max(1, ...points.map(p => Math.abs(p.value))) * 1.15;
+  const xx = i => left + i / Math.max(1, history.length - 1) * w, yy = v => top + (bound - v) / (2 * bound) * h;
+  ctx.textAlign = 'right';
+  for (const fraction of [-1, -.5, 0, .5, 1]) { const y = yy(bound * fraction); ctx.strokeStyle = fraction === 0 ? '#44465b' : '#2b2e3c'; ctx.beginPath(); ctx.moveTo(left, y); ctx.lineTo(width - right, y); ctx.stroke(); ctx.fillText(`${Number((bound * fraction).toPrecision(3))}`, left - 6, y + 3); }
+  ctx.strokeStyle = color; ctx.fillStyle = color; ctx.lineWidth = 1.8;
+  for (let i = 0; i < points.length; i++) { const p = points[i]; if (i && points[i - 1].index === p.index - 1) { ctx.beginPath(); ctx.moveTo(xx(points[i - 1].index), yy(points[i - 1].value)); ctx.lineTo(xx(p.index), yy(p.value)); ctx.stroke(); } else { ctx.beginPath(); ctx.arc(xx(p.index), yy(p.value), 2, 0, Math.PI * 2); ctx.fill(); } }
+  ctx.fillStyle = '#9a9daf'; ctx.textAlign = 'left'; ctx.fillText(new Date(history[0].timestamp).toLocaleTimeString(), left, height - 4); ctx.textAlign = 'right'; ctx.fillText(new Date(history.at(-1).timestamp).toLocaleTimeString(), width - right, height - 4);
+  c.setAttribute('aria-label', `${unit} history, ${points.length} measurements, latest ${points.at(-1).value.toPrecision(4)} ${unit}`);
+}
+function charts() { chart('ntp-chart', 'ntpLastOffsetUs', '#b7a3ff', 'µs'); chart('phc-chart', 'phcOffsetNs', '#57d6a0', 'ns'); }
+async function refresh() {
+  if (busy) return; busy = true;
+  try {
+    const [statusResponse, historyResponse] = await Promise.all([fetch('/api/status', { cache: 'no-store', signal: AbortSignal.timeout(6000) }), fetch('/api/history', { cache: 'no-store', signal: AbortSignal.timeout(6000) })]);
+    const meta = await statusResponse.json(), samples = await historyResponse.json();
+    if (meta.snapshot) render(meta.snapshot, meta); else { value('overall', 'WAITING', 'warn'); value('sample-status', meta.lastFailure || 'Waiting for first sample…'); }
+    history = Array.isArray(samples.points) ? samples.points : []; charts();
+  } catch { value('overall', 'DISCONNECTED', 'bad'); value('sample-status', 'The dashboard could not reach the monitoring service. Displayed values may be stale.'); }
+  finally { busy = false; }
+}
+$('download').addEventListener('click', () => { if (!lastSnapshot) return; const url = URL.createObjectURL(new Blob([JSON.stringify({ version: '0.1.0', snapshot: lastSnapshot, history }, null, 2)], { type: 'application/json' })); const a = document.createElement('a'); a.href = url; a.download = `velvet-open-ptp-${Date.now()}.json`; a.click(); setTimeout(() => URL.revokeObjectURL(url), 1000); });
+new ResizeObserver(charts).observe($('ntp-chart')); new ResizeObserver(charts).observe($('phc-chart'));
+refresh(); setInterval(refresh, 5000);

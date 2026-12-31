@@ -1,0 +1,24 @@
+[Unit]
+Description=Velvet Open PTP Grandmaster (read-only dashboard)
+After=network.target
+
+[Service]
+Type=simple
+DynamicUser=yes
+EnvironmentFile=/etc/velvet-open-ptp/dashboard.env
+WorkingDirectory=/opt/velvet-open-ptp/grandmaster
+ExecStart=/usr/bin/node /opt/velvet-open-ptp/grandmaster/server.mjs
+RuntimeDirectory=velvet-open-ptp
+RuntimeDirectoryMode=0750
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+RestrictSUIDSGID=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

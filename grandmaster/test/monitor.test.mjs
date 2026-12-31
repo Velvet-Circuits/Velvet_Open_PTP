@@ -1,0 +1,50 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { parsePmc, parsePtpConfig, parseTracking, parseSources, parsePhcLog, parseHardware, parseServices, collect } from '../monitor.mjs';
+import { createMonitorServer } from '../server.mjs';
+import { once } from 'node:events';
+
+// Representative synthetic command output. These are test fixtures, not real measurements.
+const config = `[global]\ndomainNumber 10\nnetwork_transport UDPv4\nclockClass 248\nuds_ro_address /var/run/ptp4lro\nsa_file /sensitive/location\n[ens1f1np1]\nserverOnly 1\n`;
+const pmc = `sending: GET DEFAULT_DATA_SET\n    aabbcc.fffe.ddeeff-0 seq 0 RESPONSE MANAGEMENT DEFAULT_DATA_SET\n        clockIdentity aabbcc.fffe.ddeeff\n        domainNumber 10\n        clockClass 248\n        clockAccuracy 0xfe\n        priority1 128\n        priority2 128\n        numberPorts 1\nsending: GET PORT_DATA_SET\n    aabbcc.fffe.ddeeff-1 seq 1 RESPONSE MANAGEMENT PORT_DATA_SET\n        portIdentity aabbcc.fffe.ddeeff-1\n        portState MASTER\n        delayMechanism 1\nsending: GET TIME_PROPERTIES_DATA_SET\n    aabbcc.fffe.ddeeff-0 seq 2 RESPONSE MANAGEMENT TIME_PROPERTIES_DATA_SET\n        currentUtcOffset 37\n        currentUtcOffsetValid 1\n        ptpTimescale 1\nsending: GET PORT_PROPERTIES_NP\n    aabbcc.fffe.ddeeff-1 seq 3 RESPONSE MANAGEMENT PORT_PROPERTIES_NP\n        portIdentity aabbcc.fffe.ddeeff-1\n        interface ens1f1np1\n        timestamping HARDWARE\n`;
+const tracking = `Reference ID    : C0000201 (192.0.2.1)\nStratum         : 2\nSystem time     : 0.000000100 seconds slow of NTP time\nLast offset     : -0.000003500 seconds\nRMS offset      : 0.000005100 seconds\nRoot dispersion : 0.000016000 seconds\nLeap status     : Normal\n`;
+const sources = `MS Name/IP address         Stratum Poll Reach LastRx Last sample\n===============================================================================\n^* 192.0.2.1                    1   6   377    22    +2us[ +3us] +/- 20us\n^? 192.0.2.2                    2   6     0     -    +0ns[ +0ns] +/- 0ns\n`;
+const hardware = 'Capabilities:\n hardware-transmit\n hardware-receive\n hardware-raw-clock\nPTP Hardware Clock: 3\n';
+const services = 'Id=ptp-grandmaster.service\nDescription=PTP\nLoadState=loaded\nActiveState=active\nSubState=running\nMainPID=123\n\nId=ptp4l.service\nLoadState=not-found\nActiveState=inactive\n';
+
+test('configuration allowlists fields, applies PTP defaults, and isolates ports', () => {
+  const c = parsePtpConfig(config);
+  assert.equal(c.global.domainNumber, '10'); assert.equal(c.global.time_stamping, 'hardware'); assert.equal(c.global.sa_file, undefined); assert.equal(c.ports[0].name, 'ens1f1np1'); assert.equal(c.ports[0].settings.serverOnly, '1');
+});
+test('PMC management data and hardware capability parsing', () => {
+  const p = parsePmc(pmc); assert.equal(p.PORT_DATA_SET[0].fields.portState, 'MASTER'); assert.equal(p.TIME_PROPERTIES_DATA_SET[0].fields.currentUtcOffset, '37'); assert.equal(p.DEFAULT_DATA_SET[0].fields.domainNumber, '10');
+  assert.deepEqual(parseHardware(hardware), { txHardware: true, rxHardware: true, rawHardware: true, phcDevice: '/dev/ptp3' }); assert.equal(parseHardware('').phcDevice, null);
+});
+test('Chrony tracking preserves offset signs and never reports absent data as locked', () => {
+  const n = parseTracking(tracking); assert.equal(n.synchronized, true); assert.equal(n.lastOffsetSec, -0.0000035); assert.equal(n.systemOffsetSec, -0.0000001); assert.equal(parseTracking('').synchronized, false); assert.equal(parseTracking('Leap status : Not synchronised').synchronized, false);
+  const s = parseSources(sources); assert.equal(s.length, 2); assert.equal(s[0].address, '192.0.2.1'); assert.equal(s[0].state, '*'); assert.equal(s[1].reach, '0');
+});
+test('PHC samples must be recent and from phc2sys', () => {
+  const line = '2026-01-01T10:00:00+00:00 host phc2sys[123]: CLOCK_REALTIME phc offset -17 s2 freq +120 delay 600';
+  assert.equal(parsePhcLog(line, Date.parse('2026-01-01T10:00:10Z')).offsetNs, -17); assert.equal(parsePhcLog(line, Date.parse('2026-01-01T11:00:00Z')), null); assert.equal(parsePhcLog(line.replace('phc2sys', 'ptp4l'), Date.parse('2026-01-01T10:00:10Z')), null);
+});
+test('systemd multi-unit state parsing', () => { const s = parseServices(services); assert.equal(s.length, 2); assert.equal(s[0].mainPid, 123); assert.equal(s[1].load, 'not-found'); });
+test('collector queries only read-only management commands and reports missing measurements', async () => {
+  const settings = { configPath: '/config', runtimeDir: '/run/velvet', service: 'ptp-grandmaster.service', collectPhcLog: false };
+  const calls = [];
+  const runner = async (command, args) => { calls.push([command,args]); const stdout = command === 'pmc' ? pmc : command === 'chronyc' ? args.includes('tracking') ? tracking : sources : command === 'systemctl' ? services : hardware; return { ok: true, stdout, error: '' }; };
+  const fs = { readFile: async path => path === '/config' ? config : 'up', mkdtemp: async () => '/run/velvet/p-test', rm: async () => {} };
+  const result = await collect(settings, runner, fs);
+  assert.equal(result.ptp.state, 'MASTER'); assert.equal(result.ptp.domain, 10); assert.equal(result.ptp.domainSource, 'live'); assert.equal(result.ntp.selected, '192.0.2.1'); assert.equal(result.hardware.phcDevice, '/dev/ptp3'); assert.equal(result.phc, null);
+  const args = calls.find(x => x[0] === 'pmc')[1]; assert.ok(args.includes('/var/run/ptp4lro')); assert.ok(args.includes('10')); assert.ok(args.filter(x => x.startsWith('GET ')).length === 4); assert.ok(!args.some(x => /^(SET|CMD) /.test(x)));
+  const missing = await collect(settings, async () => ({ ok: false, stdout: '', error: 'unavailable' }), { ...fs, readFile: async () => { throw Error('missing'); } }); assert.equal(missing.ptp.available, false); assert.equal(missing.ptp.state, 'UNKNOWN'); assert.equal(missing.ntp.available, false); assert.equal(missing.phc, null);
+});
+test('HTTP server serves dashboard and read-only API, rejects mutations and unknown paths', async t => {
+  const server = createMonitorServer({ intervalMs: 100000, collectFn: async () => ({ timestamp: new Date().toISOString(), ntp: { available: true, synchronized: true, lastOffsetSec: 0.0001 }, phc: null }) });
+  server.listen(0, '127.0.0.1'); await once(server, 'listening'); t.after(() => new Promise(resolve => server.close(resolve)));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const home = await fetch(base); assert.equal(home.status, 200); assert.match(await home.text(), /Velvet Open PTP/);
+  const status = await fetch(`${base}/api/status`); assert.equal(status.status, 200); assert.equal((await status.json()).mode, 'read-only');
+  const history = await fetch(`${base}/api/history`); assert.equal((await history.json()).points[0].ntpLastOffsetUs, 100);
+  assert.equal((await fetch(`${base}/api/status`, { method: 'POST' })).status, 405); assert.equal((await fetch(`${base}/server.mjs`)).status, 404);
+});
