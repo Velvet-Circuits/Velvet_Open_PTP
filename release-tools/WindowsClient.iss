@@ -1,5 +1,5 @@
 ; MIT — installer for the x64 preview ZIP; no automatic clock/service activation.
-; ISCC /DPayloadDir=<extracted zip> /DOutputDir=<dist> /DVersion=0.1.1 WindowsClient.iss
+; ISCC /DPayloadDir=<extracted zip> /DOutputDir=<dist> /DVersion=0.1.2 WindowsClient.iss
 #ifndef PayloadDir
   #error PayloadDir must be defined
 #endif
