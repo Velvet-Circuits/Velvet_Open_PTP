@@ -11,16 +11,24 @@ MIT-licensed client dashboard and configuration generator for LinuxPTP. Target: 
 - Rolling history (up to 720 polls in memory), graph, PTP RMS / maximum magnitude over the displayed window, CSV export and diagnostics.
 - The 10 microsecond status is a threshold on reported offsets, not a measured absolute accuracy or certification. In hardware mode the sum of absolute reported PTP and system servo offsets is used as a conservative indicator, not a simultaneous calibrated measurement.
 
-## Start the dashboard
+## Install and start the dashboard
 
-On an isolated Ubuntu test client with Node.js 20+ and the required system commands installed:
+On an isolated Ubuntu 24.04 or 26.04 test client (x86-64 or ARM64), clone the repository first and then run the installer as your **regular user**, not with sudo:
 
 ```bash
-node --version
-command -v ptp4l phc2sys pmc ethtool
 cd Velvet_Open_PTP/linux-client
-npm test
-npm start
+bash install.sh
+bash run.sh
+```
+
+The installer checks existing packages and installs missing LinuxPTP, ethtool and supporting Ubuntu utilities through APT. It uses sudo only for system package installation and, on a fresh LinuxPTP installation, protective masks for the distribution's clock service units. The masks deliberately remain in place so a package cannot start its default clock services on installation or boot; the explicitly started Velvet test service names below are independent. If LinuxPTP is already installed, its existing units and configuration are unchanged. Existing non-package clock installations or partial LinuxPTP package states require administrator review. The installer never starts PTP, phc2sys, or the dashboard, and does not stop Chrony or other existing time services.
+
+Node.js 22+ (even-numbered release) is selected automatically. If the Ubuntu distribution's package is too old or an incompatible Node installation exists, the installer downloads the current official Node.js 24 LTS archive for the user's architecture from nodejs.org, verifies SHA-256 against the official HTTPS checksum manifest, and extracts it into `$XDG_DATA_HOME/velvet-open-ptp/linux-client/node24` (default: `~/.local/share/velvet-open-ptp/linux-client/node24`). No external APT repository, npm dependencies, global Node replacement or root execution of the downloaded archive is needed. The checksum is not a separate GPG-signature verification. Keep the private runtime patched; the installer reuses a compatible existing runtime rather than auto-updating it.
+
+The installer runs the Node tests and shell runtime-selection tests. If the package installation fails after creating the protective masks, they remain as a precaution; inspect the package state before retrying. To repeat them later:
+
+```bash
+bash run.sh --test
 ```
 
 Open http://127.0.0.1:8790. For a remote machine, tunnel the UI:
@@ -29,7 +37,7 @@ Open http://127.0.0.1:8790. For a remote machine, tunnel the UI:
 ssh -L 8790:127.0.0.1:8790 USER@CLIENT_IP
 ```
 
-Run the dashboard as a normal user, never as root. No npm dependencies or build step. Install missing Ubuntu packages (`linuxptp`, `ethtool`, `nodejs`) on a clean test machine after checking package versions and default service startup behavior. Installing LinuxPTP may start distribution clock services, so do not blindly install it on an existing production clock.
+Run the dashboard as a normal user, never as root. No npm dependencies or build step. Keep installation and explicit clock activation separate, and never install on a production Grandmaster without a reviewed migration plan.
 
 The monitoring settings are independent of the draft profile. For an existing installation, point the dashboard at the actual read-only socket and domain, e.g.:
 
@@ -38,7 +46,7 @@ VELVET_CLIENT_DOMAIN=10 \
 VELVET_CLIENT_SOCKET=/run/ptp4lro \
 VELVET_CLIENT_TIMESTAMPING=hardware \
 VELVET_CLIENT_SERVO_UNIT=phc2sys.service \
-npm start
+bash run.sh
 ```
 
 The default settings are domain 10, hardware timestamping, read-only socket `/run/velvet-ptp-client/ptp4lro` and servo unit `velvet-ptp-client-phc.service`. Set `VELVET_CLIENT_TIMESTAMPING=software` to monitor a software-timestamped client. The dashboard does not infer the timestamp mode from PMC; set it correctly. Journal access depends on existing host permissions; missing or stale servo samples are reported as unavailable. Some Ubuntu AppArmor profiles restrict PMC's local temporary socket or the custom engine socket; inspect denial logs and use a narrowly scoped local policy if needed. Do not disable AppArmor or broaden journal access solely to suppress warnings.
@@ -86,6 +94,6 @@ Stopping does not restore a previous clock value or time service. Restore the or
 
 ## Limits and next milestone
 
-This is a development preview. It has parser and API tests, not yet real Ubuntu hardware validation. No automatic migration, privilege broker, one-click service activation, persistent history, authenticated remote management, automatic failover, leap-event protection or Debian package yet. An exported profile requires administrator review and manual activation. Before enabling permanent system clock discipline, add a restricted privileged supervisor, conflict checks, verified UTC/leap handling, service lifecycle, and tests for lost Sync/Announce, restart, timestamp modes, and absolute accuracy. The specific setting combinations do not assert AES67/SMPTE/gPTP compliance.
+This is a development preview. It has parser, API and runtime-selection tests, not yet real Ubuntu hardware or APT installation validation. No automatic migration, privilege broker, one-click service activation, persistent history, authenticated remote management, automatic failover, leap-event protection or Debian package yet. An exported profile requires administrator review and manual activation. Before enabling permanent system clock discipline, add a restricted privileged supervisor, conflict checks, verified UTC/leap handling, service lifecycle, and tests for lost Sync/Announce, restart, timestamp modes, and absolute accuracy. The specific setting combinations do not assert AES67/SMPTE/gPTP compliance.
 
 See the LinuxPTP manuals: https://www.linuxptp.org/documentation/ptp4l/ , https://www.linuxptp.org/documentation/pmc/ and https://www.linuxptp.org/documentation/phc2sys/ .
