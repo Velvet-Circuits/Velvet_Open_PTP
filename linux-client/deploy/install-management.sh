@@ -13,6 +13,7 @@ if ! systemctl is-active --quiet velvet-ptp-client-web.service && ss -ltnH 'spor
   die 'Port 8790 is occupied. Stop the foreground dashboard before installing management.'
 fi
 src="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
+bash "$src/deploy/allow-ptp-apparmor.sh"
 dest=/opt/velvet-open-ptp/linux-client
 config=/etc/velvet-ptp-client
 for target in /opt/velvet-open-ptp "$dest" "$dest/public" "$config"; do

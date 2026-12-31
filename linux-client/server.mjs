@@ -33,7 +33,7 @@ export function createServer({settings={domain:10,mode:'hardware'},collectFn=col
         return json(200,{config:renderProfile(JSON.parse(body))});
       }
       if(req.method!=='GET')return json(405,{error:'Method not allowed'});
-      if(path==='/api/status')return json(200,{version:'0.2.1',settings:liveSettings,snapshot,error,pollMs});
+      if(path==='/api/status')return json(200,{version:'0.2.2',settings:liveSettings,snapshot,error,pollMs});
       if(path==='/api/history')return json(200,history);
       if(path==='/api/history.csv')return send(200,'text/csv','timestamp,ptp_offset_ns,system_servo_offset_ns\n'+history.map(x=>[x.timestamp,x.offsetNs??'',x.systemOffsetNs??''].join(',')).join('\n'));
       if(path==='/api/interfaces')return json(200,await discoverFn());
