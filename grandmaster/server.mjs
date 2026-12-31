@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { settingsFromEnv, collect, discoverInterfaces } from './monitor.mjs';
 import { readJson } from './admin-broker.mjs';
 
-const VERSION = '0.3.5';
+const VERSION = '0.3.6';
 const publicDir = new URL('./public/', import.meta.url);
 const ASSETS = new Map([['/', ['index.html', 'text/html; charset=utf-8']], ['/style.css', ['style.css', 'text/css; charset=utf-8']], ['/app.js', ['app.js', 'text/javascript; charset=utf-8']], ['/chart-model.js', ['chart-model.js', 'text/javascript; charset=utf-8']], ['/admin.js', ['admin.js', 'text/javascript; charset=utf-8']]]);
 
@@ -40,7 +40,7 @@ export function mergePhcHistory(previous, snapshot, limit = 360) {
   return [...byTime.values()].sort((a,b) => Date.parse(a.timestamp) - Date.parse(b.timestamp)).slice(-Math.max(1, limit));
 }
 
-export function createMonitorServer({ settings = settingsFromEnv(), collectFn = collect, intervalMs = 10000, maxHistory = 360, adminEnabled = process.env.VELVET_ADMIN_ENABLED === '1', adminProxy=proxyAdmin, adminPort=8789 } = {}) {
+export function createMonitorServer({ settings = settingsFromEnv(), collectFn = collect, intervalMs = 10000, maxHistory = 360, maxPhcHistory = Math.max(maxHistory, 1440), adminEnabled = process.env.VELVET_ADMIN_ENABLED === '1', adminProxy=proxyAdmin, adminPort=8789 } = {}) {
   let latest = null, history = [], phcHistory = [], collecting = false, closed = false, timer = null, lastFailure = null;
   let interfaceCache=null,interfaceAt=0,interfaceScan=null;
   async function poll() {
@@ -49,7 +49,7 @@ export function createMonitorServer({ settings = settingsFromEnv(), collectFn = 
     try {
       latest = await collectFn(settings);
       lastFailure = null;
-      phcHistory = mergePhcHistory(phcHistory, latest, maxHistory);
+      phcHistory = mergePhcHistory(phcHistory, latest, maxPhcHistory);
       // Do not duplicate the same phc2sys sample as a new measurement.
       const lastPhcTime = history.slice().reverse().find(x => x.phcSampledAt)?.phcSampledAt;
       const phc = latest.phc?.sampledAt && latest.phc.sampledAt !== lastPhcTime ? latest.phc : null;
