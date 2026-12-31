@@ -1,4 +1,4 @@
-# Velvet Open PTP Grandmaster — v0.1.0 preview
+# Velvet Open PTP Grandmaster — v0.1.1 preview
 
 A read-only web dashboard for an existing LinuxPTP Grandmaster and Chrony reference. It runs as a separate, unprivileged service. This release neither provisions the PTP engine nor changes the clock, the network interface, PTP/NTP configuration or PTP service state.
 
@@ -46,7 +46,15 @@ Then open `http://127.0.0.1:8788` in a browser. Alternatively, on the initial in
 
 Optional PHC offset monitoring uses the `phc2sys` servo output in the journal. If the dashboard service account cannot read those entries, the measurement remains unavailable; the service deliberately does not grant itself broad journal access. An administrator may explicitly add `SupplementaryGroups=systemd-journal` to a systemd drop-in and set `VELVET_PHC_LOG=1`, **only if appropriate for that host**: this expands the dashboard service's ability to read system logs. It does not change `phc2sys` or its logging configuration. No raw journal is returned by the API.
 
-The read-only socket may be blocked by local file permissions or AppArmor. Diagnose the actual policy and use narrowly scoped rules for the dashboard's runtime socket path `/run/velvet-open-ptp/p-*/c` if necessary. Do not disable AppArmor or expose the writable PTP management socket to the UI.
+The read-only socket may be blocked by local file permissions or AppArmor. On Ubuntu 26.04, if the kernel log reports `profile="ptp4l" operation="sendmsg"` denied on `/run/velvet-open-ptp/p-*/c`, run the explicitly opt-in helper from the repository:
+
+```bash
+sudo bash deploy/allow-ptp-apparmor.sh
+```
+
+The helper only adds permission to reply to the dashboard's narrowly scoped private client socket, preserves existing local rules and reloads the ptp4l AppArmor profile without restarting the Grandmaster. It refuses to modify an unexpected profile layout. Never disable AppArmor or expose the writable PTP management socket to the UI.
+
+The services section also detects clock process names and PIDs as a fallback if D-Bus service queries fail. A detected process is not proof of systemd service health or synchronization.
 
 ## Verify and troubleshoot
 

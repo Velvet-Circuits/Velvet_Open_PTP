@@ -70,8 +70,17 @@ export function parsePhcLog(text, now = Date.now()) {
 }
 
 export function parseHardware(text) {
-  const clock = text.match(/PTP Hardware Clock:\s*(\d+)/i);
-  return { txHardware: /\bhardware-transmit\b/i.test(text), rxHardware: /\bhardware-receive\b/i.test(text), rawHardware: /\bhardware-raw-clock\b/i.test(text), phcDevice: clock ? `/dev/ptp${clock[1]}` : null };
+  const legacyClock = text.match(/PTP Hardware Clock:\s*(\d+)/i);
+  // Recent ethtool versions expose the PHC index as the timestamp provider index.
+  const provider = text.match(/Hardware timestamp provider index:\s*(\d+)/i);
+  const clock = legacyClock || provider;
+  const qualifier = text.match(/Hardware timestamp provider qualifier:\s*([^\r\n]+)/i);
+  const source = text.match(/Hardware timestamp source:\s*([^\r\n]+)/i);
+  return { txHardware: /\bhardware-transmit\b/i.test(text), rxHardware: /\bhardware-receive\b/i.test(text), rawHardware: /\bhardware-raw-clock\b/i.test(text), phcDevice: clock ? `/dev/ptp${clock[1]}` : null, providerIndex: provider ? Number(provider[1]) : null, providerQualifier: qualifier?.[1].trim() ?? null, providerSource: source?.[1].trim() ?? null };
+}
+
+export function parseClockProcesses(text) {
+  return text.split(/\r?\n/).flatMap(line => { const m = line.trim().match(/^(\d+)\s+(ptp4l|phc2sys|chronyd)$/); return m ? [{ pid: Number(m[1]), name: m[2] }] : []; });
 }
 
 function run(file, args, timeout = 4000) {
@@ -108,11 +117,18 @@ export async function collect(settings, runner = run, filesystem = { readFile, m
     catch(e) { return { ok: false, stdout: '', error: e.message.slice(0, 300) }; }
     finally { if (dir) await filesystem.rm(dir, { recursive: true, force: true }).catch(() => {}); }
   };
-  const [ptpResult, trackingResult, sourcesResult, servicesResult, hwResult, phcResult] = await Promise.all([
+  const units = [...new Set([settings.service, 'ptp4l.service', 'phc2sys.service', 'chrony.service'])];
+  const getServices = async () => {
+    // Query units separately: one unavailable unit must not hide other replies.
+    const results = await Promise.all(units.map(unit => runner('systemctl', ['--system', 'show', '--no-pager', '--property=Id,Description,LoadState,ActiveState,SubState,MainPID', '--', unit])));
+    return { stdout: results.map(r => r.stdout.trim()).filter(Boolean).join('\n\n'), error: results.map(r => r.error).filter(Boolean).at(0) || '', ok: results.every(r => r.ok) };
+  };
+  const [ptpResult, trackingResult, sourcesResult, servicesResult, hwResult, phcResult, processResult] = await Promise.all([
     pmc(), runner('chronyc', ['-h', '127.0.0.1', '-n', 'tracking']), runner('chronyc', ['-h', '127.0.0.1', '-n', 'sources']),
-    runner('systemctl', ['show', '--no-pager', '--property=Id,Description,LoadState,ActiveState,SubState,MainPID', '--', ...new Set([settings.service, 'ptp4l.service', 'phc2sys.service', 'chrony.service'])]),
+    getServices(),
     safeInterface(interfaceName) ? runner('ethtool', ['-T', interfaceName]) : Promise.resolve({ ok: false, stdout: '', error: 'Network interface not configured.' }),
-    settings.collectPhcLog ? runner('journalctl', ['--unit', settings.service, '--unit', 'phc2sys.service', '--since=-5min', '--no-pager', '--output=short-iso', '--lines=200']) : Promise.resolve({ ok: false, stdout: '', error: 'Optional PHC journal monitoring is disabled.' })
+    settings.collectPhcLog ? runner('journalctl', ['--since=-5min', '--no-pager', '--output=short-iso', '--lines=200', '_COMM=phc2sys']) : Promise.resolve({ ok: false, stdout: '', error: 'Optional PHC journal monitoring is disabled.' }),
+    runner('ps', ['-eo', 'pid=,comm='])
   ]);
   const ptp = parsePmc(ptpResult.stdout);
   const ds = ptp.DEFAULT_DATA_SET?.[0]?.fields ?? {};
@@ -124,17 +140,19 @@ export async function collect(settings, runner = run, filesystem = { readFile, m
   const state = visiblePorts.some(x => ['MASTER','SERVER'].includes(x.state?.toUpperCase())) ? 'MASTER' : visiblePorts.length ? visiblePorts.map(x => x.state || 'UNKNOWN').join(', ') : 'UNKNOWN';
   const ntp = parseTracking(trackingResult.stdout);
   const sources = parseSources(sourcesResult.stdout);
-  const services = parseServices(servicesResult.stdout);
+  const services = [...new Map(parseServices(servicesResult.stdout).map(s => [s.id, s])).values()];
+  const processes = parseClockProcesses(processResult.stdout);
   let hardware = parseHardware(hwResult.stdout);
   let link = null;
   if (safeInterface(interfaceName)) { try { link = (await filesystem.readFile(`/sys/class/net/${interfaceName}/operstate`, 'utf8')).trim(); } catch {} }
   hardware = { ...hardware, interface: interfaceName, link, available: hwResult.ok };
   const phc = parsePhcLog(phcResult.stdout);
-  issue('PTP management', Object.keys(ds).length && visiblePorts.length ? 'ok' : 'unavailable', Object.keys(ds).length && visiblePorts.length ? 'Read-only management replies received.' : ptpResult.error || 'No valid PTP dataset returned.');
+  issue('PTP management', Object.keys(ds).length && visiblePorts.length ? 'ok' : 'unavailable', Object.keys(ds).length && visiblePorts.length ? 'Read-only management replies received.' : ptpResult.error || 'No valid PTP dataset returned. Check the read-only socket and AppArmor rules for the PMC reply socket.');
   issue('NTP tracking', trackingResult.ok && ntp.available ? 'ok' : 'unavailable', trackingResult.ok && ntp.available ? 'Chrony tracking received.' : trackingResult.error || 'No tracking data.');
   issue('NTP sources', sourcesResult.ok ? 'ok' : 'unavailable', sourcesResult.ok ? 'Chrony source report received.' : sourcesResult.error);
-  issue('Services', services.length ? 'ok' : 'unavailable', services.length ? 'Service states received.' : servicesResult.error || 'No service information.');
+  issue('Services', services.length ? (servicesResult.ok ? 'ok' : 'partial') : 'unavailable', services.length ? 'Service state replies received; missing units may be unavailable.' : servicesResult.error || 'No service information.');
+  issue('Clock processes', processResult.ok ? 'ok' : 'unavailable', processResult.ok ? `${processes.length} ptp4l/phc2sys/chronyd process(es) visible; process presence does not prove service health or lock.` : processResult.error);
   issue('NIC capabilities', hwResult.ok ? 'ok' : 'unavailable', hwResult.ok ? 'ethtool report received.' : hwResult.error);
   issue('PHC offset', phc ? 'ok' : 'unavailable', phc ? 'Recent phc2sys servo log sample (not a client offset).' : phcResult.error || 'No valid recent phc2sys offset sample.');
-  return { timestamp: new Date().toISOString(), config: config ? { ...config, path: settings.configPath } : null, ptp: { available: Object.keys(ds).length > 0 && visiblePorts.length > 0, domain: ds.domainNumber == null ? domain : integer(ds.domainNumber, domain, 0, 255), domainSource: ds.domainNumber == null ? (domain === null ? 'unknown' : 'configured') : 'live', state, clockIdentity: ds.clockIdentity ?? null, priority1: ds.priority1 ?? null, priority2: ds.priority2 ?? null, clockClass: ds.clockClass ?? null, clockAccuracy: ds.clockAccuracy ?? null, numberPorts: ds.numberPorts ?? null, utcOffset: tp.currentUtcOffset ?? null, utcOffsetValid: tp.currentUtcOffsetValid ?? null, ptpTimescale: tp.ptpTimescale ?? null, timeTraceable: tp.timeTraceable ?? null, frequencyTraceable: tp.frequencyTraceable ?? null, ports: visiblePorts }, ntp: { ...ntp, sources, selected: sources.find(s => s.state === '*')?.address ?? null }, hardware, phc, services, diagnostics };
+  return { timestamp: new Date().toISOString(), config: config ? { ...config, path: settings.configPath } : null, ptp: { available: Object.keys(ds).length > 0 && visiblePorts.length > 0, domain: ds.domainNumber == null ? domain : integer(ds.domainNumber, domain, 0, 255), domainSource: ds.domainNumber == null ? (domain === null ? 'unknown' : 'configured') : 'live', state, clockIdentity: ds.clockIdentity ?? null, priority1: ds.priority1 ?? null, priority2: ds.priority2 ?? null, clockClass: ds.clockClass ?? null, clockAccuracy: ds.clockAccuracy ?? null, numberPorts: ds.numberPorts ?? null, utcOffset: tp.currentUtcOffset ?? null, utcOffsetValid: tp.currentUtcOffsetValid ?? null, ptpTimescale: tp.ptpTimescale ?? null, timeTraceable: tp.timeTraceable ?? null, frequencyTraceable: tp.frequencyTraceable ?? null, ports: visiblePorts }, ntp: { ...ntp, sources, selected: sources.find(s => s.state === '*')?.address ?? null }, hardware, phc, services, processes, diagnostics };
 }

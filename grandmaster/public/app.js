@@ -44,8 +44,10 @@ function render(snapshot, meta) {
   fields('ntp-fields', [['Reference ID', ntp.reference], ['Selected source', ntp.selected], ['Stratum', ntp.stratum], ['Leap status', ntp.leap], ['System time vs NTP', number(ntp.systemOffsetSec == null ? null : ntp.systemOffsetSec * 1e6, 2, ' µs')], ['Last offset', number(ntp.lastOffsetSec == null ? null : ntp.lastOffsetSec * 1e6, 2, ' µs')], ['RMS offset', number(ntp.rmsOffsetSec == null ? null : ntp.rmsOffsetSec * 1e6, 2, ' µs')], ['Root dispersion', number(ntp.rootDispersionSec == null ? null : ntp.rootDispersionSec * 1e6, 2, ' µs')], ['Reference time UTC', ntp.refTime]]);
   const sourceState = { '*': 'Selected', '+': 'Combined', '-': 'Not combined', '?': 'Unreachable / undecided', x: 'Falseticker', '~': 'Variable' };
   table('sources-body', (ntp.sources || []).map(x => [x.address, sourceState[x.state] || x.state, x.stratum, x.reach, x.lastRx]), 5);
-  list('services-list', (snapshot.services || []).map(x => ({ name: x.id, state: x.load === 'not-found' ? 'not installed' : x.active || 'unknown' })));
-  fields('hardware-fields', [['Network interface', hw.interface], ['Link state', hw.link], ['PHC device', hw.phcDevice], ['Hardware TX capability', yesNo(hw.txHardware, hw.available)], ['Hardware RX capability', yesNo(hw.rxHardware, hw.available)], ['Raw hardware clock capability', yesNo(hw.rawHardware, hw.available)]]);
+  const serviceRows = (snapshot.services || []).map(x => ({ name: x.id, state: x.load === 'not-found' ? 'not installed' : x.active || 'unknown' }));
+  const processRows = ['ptp4l', 'phc2sys', 'chronyd'].flatMap(name => { const matches = (snapshot.processes || []).filter(p => p.name === name); return matches.length ? [{ name: `${name} · PID ${matches.map(p => p.pid).join(', ')}`, state: 'detected' }] : []; });
+  list('services-list', [...(serviceRows.length ? serviceRows : [{ name: 'systemd service status', state: 'unavailable' }]), ...processRows]);
+  fields('hardware-fields', [['Network interface', hw.interface], ['Link state', hw.link], ['PHC device', hw.phcDevice], ['Timestamp provider index', hw.providerIndex], ['Timestamp provider qualifier', hw.providerQualifier], ['Timestamp source', hw.providerSource], ['Hardware TX capability', yesNo(hw.txHardware, hw.available)], ['Hardware RX capability', yesNo(hw.rxHardware, hw.available)], ['Raw hardware clock capability', yesNo(hw.rawHardware, hw.available)]]);
   list('diagnostics-list', (snapshot.diagnostics || []).map(x => ({ name: x.name, state: x.status, message: x.message })), true);
 }
 
@@ -77,6 +79,6 @@ async function refresh() {
   } catch { value('overall', 'DISCONNECTED', 'bad'); value('sample-status', 'The dashboard could not reach the monitoring service. Displayed values may be stale.'); }
   finally { busy = false; }
 }
-$('download').addEventListener('click', () => { if (!lastSnapshot) return; const url = URL.createObjectURL(new Blob([JSON.stringify({ version: '0.1.0', snapshot: lastSnapshot, history }, null, 2)], { type: 'application/json' })); const a = document.createElement('a'); a.href = url; a.download = `velvet-open-ptp-${Date.now()}.json`; a.click(); setTimeout(() => URL.revokeObjectURL(url), 1000); });
+$('download').addEventListener('click', () => { if (!lastSnapshot) return; const url = URL.createObjectURL(new Blob([JSON.stringify({ version: '0.1.1', snapshot: lastSnapshot, history }, null, 2)], { type: 'application/json' })); const a = document.createElement('a'); a.href = url; a.download = `velvet-open-ptp-${Date.now()}.json`; a.click(); setTimeout(() => URL.revokeObjectURL(url), 1000); });
 new ResizeObserver(charts).observe($('ntp-chart')); new ResizeObserver(charts).observe($('phc-chart'));
 refresh(); setInterval(refresh, 5000);

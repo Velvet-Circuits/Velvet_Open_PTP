@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { parsePmc, parsePtpConfig, parseTracking, parseSources, parsePhcLog, parseHardware, parseServices, collect } from '../monitor.mjs';
+import { parsePmc, parsePtpConfig, parseTracking, parseSources, parsePhcLog, parseHardware, parseServices, parseClockProcesses, collect } from '../monitor.mjs';
 import { createMonitorServer } from '../server.mjs';
 import { once } from 'node:events';
 
@@ -18,7 +18,14 @@ test('configuration allowlists fields, applies PTP defaults, and isolates ports'
 });
 test('PMC management data and hardware capability parsing', () => {
   const p = parsePmc(pmc); assert.equal(p.PORT_DATA_SET[0].fields.portState, 'MASTER'); assert.equal(p.TIME_PROPERTIES_DATA_SET[0].fields.currentUtcOffset, '37'); assert.equal(p.DEFAULT_DATA_SET[0].fields.domainNumber, '10');
-  assert.deepEqual(parseHardware(hardware), { txHardware: true, rxHardware: true, rawHardware: true, phcDevice: '/dev/ptp3' }); assert.equal(parseHardware('').phcDevice, null);
+  assert.deepEqual(parseHardware(hardware), { txHardware: true, rxHardware: true, rawHardware: true, phcDevice: '/dev/ptp3', providerIndex: null, providerQualifier: null, providerSource: null }); assert.equal(parseHardware('').phcDevice, null);
+});
+test('new ethtool provider format reported by Ubuntu 26.04', () => {
+  const actualFormat = 'Capabilities:\n hardware-transmit\n hardware-receive\n hardware-raw-clock\nHardware timestamp provider index: 3\nHardware timestamp provider qualifier: Precise (IEEE 1588 quality)\nHardware timestamp source: MAC\n';
+  const parsed = parseHardware(actualFormat); assert.equal(parsed.phcDevice, '/dev/ptp3'); assert.equal(parsed.providerIndex, 3); assert.equal(parsed.providerQualifier, 'Precise (IEEE 1588 quality)'); assert.equal(parsed.providerSource, 'MAC');
+});
+test('clock processes are identified independently of systemd service replies', () => {
+  assert.deepEqual(parseClockProcesses(' 45 ptp4l\n 98 phc2sys\n 12 chronyd\n 14 bash\n 77 fakeptp4l'), [{ pid:45, name:'ptp4l' }, { pid:98, name:'phc2sys' }, { pid:12, name:'chronyd' }]);
 });
 test('Chrony tracking preserves offset signs and never reports absent data as locked', () => {
   const n = parseTracking(tracking); assert.equal(n.synchronized, true); assert.equal(n.lastOffsetSec, -0.0000035); assert.equal(n.systemOffsetSec, -0.0000001); assert.equal(parseTracking('').synchronized, false); assert.equal(parseTracking('Leap status : Not synchronised').synchronized, false);
@@ -32,10 +39,11 @@ test('systemd multi-unit state parsing', () => { const s = parseServices(service
 test('collector queries only read-only management commands and reports missing measurements', async () => {
   const settings = { configPath: '/config', runtimeDir: '/run/velvet', service: 'ptp-grandmaster.service', collectPhcLog: false };
   const calls = [];
-  const runner = async (command, args) => { calls.push([command,args]); const stdout = command === 'pmc' ? pmc : command === 'chronyc' ? args.includes('tracking') ? tracking : sources : command === 'systemctl' ? services : hardware; return { ok: true, stdout, error: '' }; };
+  const runner = async (command, args) => { calls.push([command,args]); const stdout = command === 'pmc' ? pmc : command === 'chronyc' ? args.includes('tracking') ? tracking : sources : command === 'systemctl' ? services : command === 'ps' ? '102 phc2sys\n101 ptp4l' : hardware; return { ok: true, stdout, error: '' }; };
   const fs = { readFile: async path => path === '/config' ? config : 'up', mkdtemp: async () => '/run/velvet/p-test', rm: async () => {} };
   const result = await collect(settings, runner, fs);
   assert.equal(result.ptp.state, 'MASTER'); assert.equal(result.ptp.domain, 10); assert.equal(result.ptp.domainSource, 'live'); assert.equal(result.ntp.selected, '192.0.2.1'); assert.equal(result.hardware.phcDevice, '/dev/ptp3'); assert.equal(result.phc, null);
+  assert.equal(result.processes[0].name, 'phc2sys'); assert.equal(result.services.length, 2);
   const args = calls.find(x => x[0] === 'pmc')[1]; assert.ok(args.includes('/var/run/ptp4lro')); assert.ok(args.includes('10')); assert.ok(args.filter(x => x.startsWith('GET ')).length === 4); assert.ok(!args.some(x => /^(SET|CMD) /.test(x)));
   const missing = await collect(settings, async () => ({ ok: false, stdout: '', error: 'unavailable' }), { ...fs, readFile: async () => { throw Error('missing'); } }); assert.equal(missing.ptp.available, false); assert.equal(missing.ptp.state, 'UNKNOWN'); assert.equal(missing.ntp.available, false); assert.equal(missing.phc, null);
 });

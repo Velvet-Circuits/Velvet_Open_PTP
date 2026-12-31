@@ -14,7 +14,7 @@
     <nav aria-label="Dashboard sections">
       <a href="#overview">Overview</a><a href="#ptp">PTP clock</a><a href="#reference">NTP reference</a><a href="#hardware">Network hardware</a><a href="#diagnostics">Diagnostics</a>
     </nav>
-    <div class="sidebar-footer"><span class="tiny-dot"></span>Read-only dashboard<br><small>v0.1.0 · MIT</small></div>
+    <div class="sidebar-footer"><span class="tiny-dot"></span>Read-only dashboard<br><small>v0.1.1 · MIT</small></div>
   </aside>
   <main>
     <header id="overview" class="header"><div><div class="eyebrow">PRECISION TIME PROTOCOL</div><h1>Grandmaster</h1><p id="sample-status" aria-live="polite">Waiting for the first sample…</p></div><div class="pill" id="overall">CONNECTING</div></header>
@@ -34,7 +34,7 @@
     </div><article class="card wide"><h3>PTP ports</h3><div class="scroll"><table><thead><tr><th>Identity</th><th>Interface</th><th>State</th><th>Timestamping</th></tr></thead><tbody id="ports-body"></tbody></table></div></article></section>
     <section id="reference" class="section"><h2>NTP reference</h2><div class="split">
       <article class="card"><h3>Chrony tracking</h3><dl id="ntp-fields" class="fields"></dl></article>
-      <article class="card"><h3>Clock services</h3><div id="services-list" class="service-list"></div></article>
+      <article class="card"><h3>Clock services and processes</h3><div id="services-list" class="service-list"></div></article>
     </div><article class="card wide"><h3>Time sources</h3><div class="scroll"><table><thead><tr><th>Source</th><th>Status</th><th>Stratum</th><th>Reach</th><th>Last RX</th></tr></thead><tbody id="sources-body"></tbody></table></div></article></section>
     <section id="hardware" class="section"><h2>Network hardware</h2><article class="card"><dl id="hardware-fields" class="fields"></dl></article></section>
     <section id="diagnostics" class="section"><div class="section-head"><h2>Diagnostics</h2><button id="download" type="button" disabled>Export snapshot</button></div><article class="card"><div id="diagnostics-list" class="diagnostics"></div></article></section>
