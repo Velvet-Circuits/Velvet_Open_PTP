@@ -14,7 +14,7 @@ for tool in pmc chronyc ethtool systemctl; do command -v "$tool" >/dev/null || e
 root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 target=/opt/velvet-open-ptp/grandmaster
 install -d -m 0755 "$target" "$target/public" /etc/velvet-open-ptp
-install -m 0644 "$root"/{server.mjs,monitor.mjs,package.json} "$target/"
+install -m 0644 "$root"/{server.mjs,monitor.mjs,phc-collector.mjs,package.json} "$target/"
 install -m 0644 "$root/public"/{index.html,style.css,app.js} "$target/public/"
 if [[ ! -e /etc/velvet-open-ptp/dashboard.env ]]; then
   install -m 0644 "$root/deploy/dashboard.env" /etc/velvet-open-ptp/dashboard.env

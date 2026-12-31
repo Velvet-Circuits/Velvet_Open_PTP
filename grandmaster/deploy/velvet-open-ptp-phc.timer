@@ -1,0 +1,11 @@
+[Unit]
+Description=Refresh Velvet Open PTP PHC statistics
+
+[Timer]
+OnBootSec=2s
+OnUnitActiveSec=10s
+AccuracySec=1s
+Unit=velvet-open-ptp-phc.service
+
+[Install]
+WantedBy=timers.target

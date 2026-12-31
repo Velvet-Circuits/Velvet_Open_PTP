@@ -59,15 +59,32 @@ export function parseServices(text) {
   return text.trim().split(/\r?\n\s*\r?\n/).map(block => Object.fromEntries(block.split(/\r?\n/).filter(line => line.includes('=')).map(line => [line.slice(0, line.indexOf('=')), line.slice(line.indexOf('=') + 1)]))).filter(x => x.Id).map(x => ({ id: x.Id, load: x.LoadState, active: x.ActiveState, sub: x.SubState, description: x.Description, mainPid: Number(x.MainPID) || null }));
 }
 
-export function parsePhcLog(text, now = Date.now()) {
+const freshPhc = (time, now) => Number.isFinite(time) && now - time >= -10000 && now - time <= 60000;
+
+export function parsePhcSamples(text, now = Date.now()) {
+  const clocks = new Map();
   for (const line of text.split(/\r?\n/).reverse()) {
-    if (!/\bphc2sys(?:\[|:|\s)/i.test(line)) continue;
-    const m = line.match(/\boffset\s+([+-]?\d+)\s+s(\d+)\s+freq\s+([+-]?\d+)(?:\s+delay\s+(\d+))?/);
     const time = Date.parse(line.split(/\s/)[0]);
-    if (m && Number.isFinite(time) && now - time >= -10000 && now - time <= 300000) return { offsetNs: Number(m[1]), servoState: Number(m[2]), freqPpb: Number(m[3]), delayNs: m[4] === undefined ? null : Number(m[4]), sampledAt: new Date(time).toISOString() };
+    if (!freshPhc(time, now) || !/\bphc2sys(?:\[|:|\s)/i.test(line)) continue;
+    // journal short-iso includes a process header and often a second linuxptp monotonic timestamp.
+    const message = line.replace(/^.*?\bphc2sys(?:\[\d+\])?:\s*/, '').replace(/^phc2sys\[[\d.]+\]:\s*/, '');
+    const summary = message.match(/^(\S+)\s+rms\s+(\d+)\s+max\s+(\d+)\s+freq\s+([+-]?\d+)\s+\+\/-\s+(\d+)(?:\s+delay\s+(\d+)\s+\+\/-\s+(\d+))?/);
+    const individual = message.match(/^(\S+).*?\boffset\s+([+-]?\d+)\s+s(\d+)\s+freq\s+([+-]?\d+)(?:\s+delay\s+(\d+))?/);
+    const m = summary || individual;
+    if (!m || clocks.has(m[1]) || clocks.size >= 16) continue;
+    const common = { clock: m[1], sampledAt: new Date(time).toISOString() };
+    const sample = summary ? { ...common, kind: 'summary', rmsNs: Number(m[2]), maxNs: Number(m[3]), freqPpb: Number(m[4]), freqStdPpb: Number(m[5]), delayNs: m[6] == null ? null : Number(m[6]), delayStdNs: m[7] == null ? null : Number(m[7]) } : { ...common, kind: 'individual', offsetNs: Number(m[2]), servoState: Number(m[3]), freqPpb: Number(m[4]), delayNs: m[5] == null ? null : Number(m[5]) };
+    clocks.set(m[1], sample);
   }
-  return null;
+  return [...clocks.values()];
 }
+
+export function selectPhcSample(samples, interfaceName, now = Date.now()) {
+  const valid = Array.isArray(samples) ? samples.filter(s => s && typeof s.clock === 'string' && freshPhc(Date.parse(s.sampledAt), now) && (s.kind === 'summary' ? Number.isFinite(s.rmsNs) && s.rmsNs >= 0 && Number.isFinite(s.maxNs) && s.maxNs >= s.rmsNs : s.kind === 'individual' && Number.isFinite(s.offsetNs))) : [];
+  return valid.find(s => s.clock === interfaceName) || (valid.length === 1 ? valid[0] : null);
+}
+
+export function parsePhcLog(text, now = Date.now()) { return selectPhcSample(parsePhcSamples(text, now), null, now); }
 
 export function parseHardware(text) {
   const legacyClock = text.match(/PTP Hardware Clock:\s*(\d+)/i);
@@ -95,7 +112,7 @@ const safeUnit = (name, fallback) => /^[\w.@-]+\.service$/.test(name ?? '') ? na
 const safeInterface = name => typeof name === 'string' && /^[A-Za-z0-9_.:-]{1,15}$/.test(name);
 
 export function settingsFromEnv(env = process.env) {
-  return { configPath: env.VELVET_PTP_CONFIG || '/etc/linuxptp/grandmaster.conf', domainOverride: env.VELVET_PTP_DOMAIN, socketOverride: env.VELVET_PTP_RO_SOCKET, interfaceOverride: env.VELVET_PTP_INTERFACE, runtimeDir: env.VELVET_RUNTIME_DIR || '/run/velvet-open-ptp', service: safeUnit(env.VELVET_PTP_SERVICE, 'ptp-grandmaster.service'), collectPhcLog: env.VELVET_PHC_LOG === '1' };
+  return { configPath: env.VELVET_PTP_CONFIG || '/etc/linuxptp/grandmaster.conf', domainOverride: env.VELVET_PTP_DOMAIN, socketOverride: env.VELVET_PTP_RO_SOCKET, interfaceOverride: env.VELVET_PTP_INTERFACE, runtimeDir: env.VELVET_RUNTIME_DIR || '/run/velvet-open-ptp', service: safeUnit(env.VELVET_PTP_SERVICE, 'ptp-grandmaster.service'), phcSnapshot: env.VELVET_PHC_SNAPSHOT || '/run/velvet-open-ptp-phc/latest.json', collectPhcLog: env.VELVET_PHC_LOG === '1' };
 }
 
 export async function collect(settings, runner = run, filesystem = { readFile, mkdtemp, rm }) {
@@ -146,13 +163,18 @@ export async function collect(settings, runner = run, filesystem = { readFile, m
   let link = null;
   if (safeInterface(interfaceName)) { try { link = (await filesystem.readFile(`/sys/class/net/${interfaceName}/operstate`, 'utf8')).trim(); } catch {} }
   hardware = { ...hardware, interface: interfaceName, link, available: hwResult.ok };
-  const phc = parsePhcLog(phcResult.stdout);
+  let phc = null;
+  let phcNote = 'Install and enable the isolated PHC journal collector to obtain servo measurements.';
+  if (settings.phcSnapshot) {
+    try { const report = JSON.parse(await filesystem.readFile(settings.phcSnapshot, 'utf8')); phc = selectPhcSample(report.samples, interfaceName); phcNote = phc ? 'Recent phc2sys measurement from the isolated collector.' : 'PHC collector has no recent unambiguous measurement.'; } catch {}
+  }
+  if (!phc && settings.collectPhcLog) { phc = selectPhcSample(parsePhcSamples(phcResult.stdout), interfaceName); phcNote = phc ? 'Recent phc2sys measurement from journal.' : phcResult.error || 'No recent unambiguous phc2sys measurement.'; }
   issue('PTP management', Object.keys(ds).length && visiblePorts.length ? 'ok' : 'unavailable', Object.keys(ds).length && visiblePorts.length ? 'Read-only management replies received.' : ptpResult.error || 'No valid PTP dataset returned. Check the read-only socket and AppArmor rules for the PMC reply socket.');
   issue('NTP tracking', trackingResult.ok && ntp.available ? 'ok' : 'unavailable', trackingResult.ok && ntp.available ? 'Chrony tracking received.' : trackingResult.error || 'No tracking data.');
   issue('NTP sources', sourcesResult.ok ? 'ok' : 'unavailable', sourcesResult.ok ? 'Chrony source report received.' : sourcesResult.error);
   issue('Services', services.length ? (servicesResult.ok ? 'ok' : 'partial') : 'unavailable', services.length ? 'Service state replies received; missing units may be unavailable.' : servicesResult.error || 'No service information.');
   issue('Clock processes', processResult.ok ? 'ok' : 'unavailable', processResult.ok ? `${processes.length} ptp4l/phc2sys/chronyd process(es) visible; process presence does not prove service health or lock.` : processResult.error);
   issue('NIC capabilities', hwResult.ok ? 'ok' : 'unavailable', hwResult.ok ? 'ethtool report received.' : hwResult.error);
-  issue('PHC offset', phc ? 'ok' : 'unavailable', phc ? 'Recent phc2sys servo log sample (not a client offset).' : phcResult.error || 'No valid recent phc2sys offset sample.');
+  issue('PHC offset', phc ? 'ok' : 'unavailable', phcNote);
   return { timestamp: new Date().toISOString(), config: config ? { ...config, path: settings.configPath } : null, ptp: { available: Object.keys(ds).length > 0 && visiblePorts.length > 0, domain: ds.domainNumber == null ? domain : integer(ds.domainNumber, domain, 0, 255), domainSource: ds.domainNumber == null ? (domain === null ? 'unknown' : 'configured') : 'live', state, clockIdentity: ds.clockIdentity ?? null, priority1: ds.priority1 ?? null, priority2: ds.priority2 ?? null, clockClass: ds.clockClass ?? null, clockAccuracy: ds.clockAccuracy ?? null, numberPorts: ds.numberPorts ?? null, utcOffset: tp.currentUtcOffset ?? null, utcOffsetValid: tp.currentUtcOffsetValid ?? null, ptpTimescale: tp.ptpTimescale ?? null, timeTraceable: tp.timeTraceable ?? null, frequencyTraceable: tp.frequencyTraceable ?? null, ports: visiblePorts }, ntp: { ...ntp, sources, selected: sources.find(s => s.state === '*')?.address ?? null }, hardware, phc, services, processes, diagnostics };
 }

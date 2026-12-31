@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { parsePmc, parsePtpConfig, parseTracking, parseSources, parsePhcLog, parseHardware, parseServices, parseClockProcesses, collect } from '../monitor.mjs';
+import { parsePmc, parsePtpConfig, parseTracking, parseSources, parsePhcLog, parsePhcSamples, selectPhcSample, parseHardware, parseServices, parseClockProcesses, collect } from '../monitor.mjs';
 import { createMonitorServer } from '../server.mjs';
 import { once } from 'node:events';
 
@@ -35,6 +35,14 @@ test('PHC samples must be recent and from phc2sys', () => {
   const line = '2026-01-01T10:00:00+00:00 host phc2sys[123]: CLOCK_REALTIME phc offset -17 s2 freq +120 delay 600';
   assert.equal(parsePhcLog(line, Date.parse('2026-01-01T10:00:10Z')).offsetNs, -17); assert.equal(parsePhcLog(line, Date.parse('2026-01-01T11:00:00Z')), null); assert.equal(parsePhcLog(line.replace('phc2sys', 'ptp4l'), Date.parse('2026-01-01T10:00:10Z')), null);
 });
+test('phc2sys -u summary reports RMS, absolute max, frequency and clock-read delay without a fabricated signed offset', () => {
+  const line = '2026-01-01T10:00:00+00:00 host phc2sys[123]: phc2sys[567.444]: eth0 rms  172 max  341 freq -21474 +/- 124 delay   323 +/-  3';
+  const now = Date.parse('2026-01-01T10:00:10Z');
+  const s = parsePhcLog(line, now);
+  assert.equal(s.kind, 'summary'); assert.equal(s.clock, 'eth0'); assert.equal(s.rmsNs, 172); assert.equal(s.maxNs, 341); assert.equal(s.freqPpb, -21474); assert.equal(s.freqStdPpb, 124); assert.equal(s.delayNs, 323); assert.equal(s.delayStdNs, 3); assert.equal(s.offsetNs, undefined);
+  assert.equal(parsePhcLog(line, Date.parse('2026-01-01T10:01:01Z')), null);
+  const samples = parsePhcSamples(`${line}\n${line.replace('eth0', 'eth1')}`, now); assert.equal(samples.length, 2); assert.equal(selectPhcSample(samples, 'eth0', now).clock, 'eth0'); assert.equal(selectPhcSample(samples, 'eth2', now), null);
+});
 test('systemd multi-unit state parsing', () => { const s = parseServices(services); assert.equal(s.length, 2); assert.equal(s[0].mainPid, 123); assert.equal(s[1].load, 'not-found'); });
 test('collector queries only read-only management commands and reports missing measurements', async () => {
   const settings = { configPath: '/config', runtimeDir: '/run/velvet', service: 'ptp-grandmaster.service', collectPhcLog: false };
@@ -46,6 +54,8 @@ test('collector queries only read-only management commands and reports missing m
   assert.equal(result.processes[0].name, 'phc2sys'); assert.equal(result.services.length, 2);
   const args = calls.find(x => x[0] === 'pmc')[1]; assert.ok(args.includes('/var/run/ptp4lro')); assert.ok(args.includes('10')); assert.ok(args.filter(x => x.startsWith('GET ')).length === 4); assert.ok(!args.some(x => /^(SET|CMD) /.test(x)));
   const missing = await collect(settings, async () => ({ ok: false, stdout: '', error: 'unavailable' }), { ...fs, readFile: async () => { throw Error('missing'); } }); assert.equal(missing.ptp.available, false); assert.equal(missing.ptp.state, 'UNKNOWN'); assert.equal(missing.ntp.available, false); assert.equal(missing.phc, null);
+  const recent = { clock:'ens1f1np1', kind:'summary', sampledAt:new Date().toISOString(), rmsNs:120, maxNs:310, freqPpb:-20000, freqStdPpb:100, delayNs:320, delayStdNs:2 };
+  const withPhc = await collect({ ...settings, phcSnapshot:'/snapshot.json' }, runner, { ...fs, readFile: async p => p === '/snapshot.json' ? JSON.stringify({ samples:[recent] }) : fs.readFile(p) }); assert.equal(withPhc.phc.rmsNs, 120);
 });
 test('HTTP server serves dashboard and read-only API, rejects mutations and unknown paths', async t => {
   const server = createMonitorServer({ intervalMs: 100000, collectFn: async () => ({ timestamp: new Date().toISOString(), ntp: { available: true, synchronized: true, lastOffsetSec: 0.0001 }, phc: null }) });

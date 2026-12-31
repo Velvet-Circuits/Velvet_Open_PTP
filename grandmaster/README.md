@@ -1,4 +1,4 @@
-# Velvet Open PTP Grandmaster — v0.1.1 preview
+# Velvet Open PTP Grandmaster — v0.1.2 preview
 
 A read-only web dashboard for an existing LinuxPTP Grandmaster and Chrony reference. It runs as a separate, unprivileged service. This release neither provisions the PTP engine nor changes the clock, the network interface, PTP/NTP configuration or PTP service state.
 
@@ -42,9 +42,18 @@ Then open `http://127.0.0.1:8788` in a browser. Alternatively, on the initial in
 | `VELVET_PTP_INTERFACE` | first configured port | Interface override, e.g. `ens1f1np1` |
 | `VELVET_PTP_RO_SOCKET` | from config or `/var/run/ptp4lro` | LinuxPTP read-only management socket |
 | `VELVET_POLL_MS` | `10000` | Minimum delay between collection cycles |
-| `VELVET_PHC_LOG` | `0` | Opt into PHC servo offset collection from journal |
+| `VELVET_PHC_SNAPSHOT` | `/run/velvet-open-ptp-phc/latest.json` | Filtered local PHC measurement file from isolated collector |
+| `VELVET_PHC_LOG` | `0` | Legacy direct journal access (normally leave disabled) |
 
-Optional PHC offset monitoring uses the `phc2sys` servo output in the journal. If the dashboard service account cannot read those entries, the measurement remains unavailable; the service deliberately does not grant itself broad journal access. An administrator may explicitly add `SupplementaryGroups=systemd-journal` to a systemd drop-in and set `VELVET_PHC_LOG=1`, **only if appropriate for that host**: this expands the dashboard service's ability to read system logs. It does not change `phc2sys` or its logging configuration. No raw journal is returned by the API.
+### Enable PHC monitoring (optional)
+
+```bash
+sudo bash deploy/enable-phc-monitoring.sh
+```
+
+This explicitly enables a separate, network-isolated systemd timer and collector, which reads `phc2sys` journal entries and publishes only parsed measurements in a local JSON file every ten seconds. The collector has journal access; the web UI does not need it. Neither the PTP engine nor `phc2sys` is restarted or reconfigured. Leave `VELVET_PHC_LOG=0` unless deliberately using the legacy direct journal access method.
+
+Both individual servo offset samples and `phc2sys -u` summary statistics are supported. The latter display RMS offset, maximum absolute offset and frequency correction (ppb), with reading-delay statistics. RMS and maximum are nonnegative measures, not signed offsets. A sample older than 60 seconds is considered unavailable. If several clocks are reported, the monitored interface is preferred and ambiguous samples are not shown.
 
 The read-only socket may be blocked by local file permissions or AppArmor. On Ubuntu 26.04, if the kernel log reports `profile="ptp4l" operation="sendmsg"` denied on `/run/velvet-open-ptp/p-*/c`, run the explicitly opt-in helper from the repository:
 
@@ -67,7 +76,7 @@ curl -s http://127.0.0.1:8788/api/status
 The UI reports unavailable data rather than fabricating a zero offset or a locked state. In particular:
 
 - `MASTER` means a PTP port reports master/server state through management data; it is **not** proof of absolute time accuracy, multicast delivery or client synchronization.
-- The NTP offset reflects Chrony's clock estimation; the PHC offset is a recent `phc2sys` servo measurement, not an external time measurement or a remote PTP client measurement.
+- The NTP offset reflects Chrony's clock estimation; PHC statistics reflect recent local `phc2sys` servo measurements, not an independent time measurement or a remote PTP client's offset. The reported clock-reading delay is not network path delay.
 - Hardware timestamping is a NIC capability, not a proof that every timestamp is hardware-generated.
 - History is kept in memory (up to 360 collection cycles); export a snapshot using the dashboard. Data is lost when the service restarts.
 - Configuration displayed includes selected global values and software defaults; live PTP fields are displayed separately. Per-port configuration is not edited in this preview.

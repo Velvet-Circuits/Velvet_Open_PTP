@@ -1,0 +1,19 @@
+[Unit]
+Description=Velvet Open PTP isolated PHC journal collector
+
+[Service]
+Type=oneshot
+DynamicUser=yes
+SupplementaryGroups=systemd-journal
+ExecStart=/usr/bin/node /opt/velvet-open-ptp/grandmaster/phc-collector.mjs
+RuntimeDirectory=velvet-open-ptp-phc
+RuntimeDirectoryMode=0755
+RuntimeDirectoryPreserve=yes
+UMask=0022
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+RestrictSUIDSGID=yes

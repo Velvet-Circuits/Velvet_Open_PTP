@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { settingsFromEnv, collect } from './monitor.mjs';
 
-const VERSION = '0.1.1';
+const VERSION = '0.1.2';
 const publicDir = new URL('./public/', import.meta.url);
 const ASSETS = new Map([['/', ['index.html', 'text/html; charset=utf-8']], ['/style.css', ['style.css', 'text/css; charset=utf-8']], ['/app.js', ['app.js', 'text/javascript; charset=utf-8']]]);
 
@@ -18,7 +18,7 @@ export function createMonitorServer({ settings = settingsFromEnv(), collectFn = 
       // Do not duplicate the same phc2sys sample as a new measurement.
       const lastPhcTime = history.slice().reverse().find(x => x.phcSampledAt)?.phcSampledAt;
       const phc = latest.phc?.sampledAt && latest.phc.sampledAt !== lastPhcTime ? latest.phc : null;
-      history.push({ timestamp: latest.timestamp, ntpLastOffsetUs: latest.ntp?.available && latest.ntp?.synchronized && Number.isFinite(latest.ntp.lastOffsetSec) ? latest.ntp.lastOffsetSec * 1e6 : null, phcOffsetNs: phc?.offsetNs ?? null, phcSampledAt: phc?.sampledAt ?? null });
+      history.push({ timestamp: latest.timestamp, ntpLastOffsetUs: latest.ntp?.available && latest.ntp?.synchronized && Number.isFinite(latest.ntp.lastOffsetSec) ? latest.ntp.lastOffsetSec * 1e6 : null, phcOffsetNs: phc?.offsetNs ?? null, phcRmsNs: phc?.rmsNs ?? null, phcMaxNs: phc?.maxNs ?? null, phcSampledAt: phc?.sampledAt ?? null });
       if (history.length > maxHistory) history = history.slice(-maxHistory);
     } catch (e) { lastFailure = String(e.message || e).slice(0, 300); }
     finally { collecting = false; if (!closed) timer = setTimeout(poll, intervalMs); }
