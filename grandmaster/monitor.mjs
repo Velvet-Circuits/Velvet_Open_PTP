@@ -61,8 +61,10 @@ export function parseServices(text) {
 
 const freshPhc = (time, now) => Number.isFinite(time) && now - time >= -10000 && now - time <= 60000;
 
-export function parsePhcSamples(text, now = Date.now()) {
-  const clocks = new Map();
+// Keep a bounded, overlapping journal window for history; the individual
+// status card still uses only the newest sample of the selected clock.
+export function parsePhcWindow(text, now = Date.now()) {
+  const samples = [], seen = new Set(), clocks = new Set();
   for (const line of text.split(/\r?\n/).reverse()) {
     const time = Date.parse(line.split(/\s/)[0]);
     if (!freshPhc(time, now) || !/\bphc2sys(?:\[|:|\s)/i.test(line)) continue;
@@ -71,18 +73,33 @@ export function parsePhcSamples(text, now = Date.now()) {
     const summary = message.match(/^(\S+)\s+rms\s+(\d+)\s+max\s+(\d+)\s+freq\s+([+-]?\d+)\s+\+\/-\s+(\d+)(?:\s+delay\s+(\d+)\s+\+\/-\s+(\d+))?/);
     const individual = message.match(/^(\S+).*?\boffset\s+([+-]?\d+)\s+s(\d+)\s+freq\s+([+-]?\d+)(?:\s+delay\s+(\d+))?/);
     const m = summary || individual;
-    if (!m || clocks.has(m[1]) || clocks.size >= 16) continue;
+    if (!m || (!clocks.has(m[1]) && clocks.size >= 16)) continue;
     const common = { clock: m[1], sampledAt: new Date(time).toISOString() };
     const sample = summary ? { ...common, kind: 'summary', rmsNs: Number(m[2]), maxNs: Number(m[3]), freqPpb: Number(m[4]), freqStdPpb: Number(m[5]), delayNs: m[6] == null ? null : Number(m[6]), delayStdNs: m[7] == null ? null : Number(m[7]) } : { ...common, kind: 'individual', offsetNs: Number(m[2]), servoState: Number(m[3]), freqPpb: Number(m[4]), delayNs: m[5] == null ? null : Number(m[5]) };
-    clocks.set(m[1], sample);
+    const key = `${sample.clock}\0${sample.sampledAt}\0${sample.kind}`;
+    if (seen.has(key)) continue;
+    seen.add(key); clocks.add(sample.clock); samples.push(sample);
+    if (samples.length >= 200) break;
   }
+  return samples;
+}
+
+export function parsePhcSamples(text, now = Date.now()) {
+  const clocks = new Map();
+  for (const sample of parsePhcWindow(text, now)) if (!clocks.has(sample.clock)) clocks.set(sample.clock, sample);
   return [...clocks.values()];
 }
 
-export function selectPhcSample(samples, interfaceName, now = Date.now()) {
+export function selectPhcHistory(samples, interfaceName, now = Date.now()) {
   const valid = Array.isArray(samples) ? samples.filter(s => s && typeof s.clock === 'string' && freshPhc(Date.parse(s.sampledAt), now) && (s.kind === 'summary' ? Number.isFinite(s.rmsNs) && s.rmsNs >= 0 && Number.isFinite(s.maxNs) && s.maxNs >= s.rmsNs : s.kind === 'individual' && Number.isFinite(s.offsetNs))) : [];
-  return valid.find(s => s.clock === interfaceName) || (valid.length === 1 ? valid[0] : null);
+  const clocks = new Set(valid.map(s => s.clock));
+  const clock = clocks.has(interfaceName) ? interfaceName : clocks.size === 1 ? valid[0].clock : null;
+  if (!clock) return [];
+  const selected = valid.filter(s => s.clock === clock).sort((a,b) => Date.parse(a.sampledAt) - Date.parse(b.sampledAt));
+  const kind = selected.at(-1)?.kind;
+  return selected.filter(s => s.kind === kind).slice(-200);
 }
+export function selectPhcSample(samples, interfaceName, now = Date.now()) { return selectPhcHistory(samples, interfaceName, now).at(-1) ?? null; }
 
 export function parsePhcLog(text, now = Date.now()) { return selectPhcSample(parsePhcSamples(text, now), null, now); }
 
@@ -187,7 +204,7 @@ export async function collect(settings, runner = run, filesystem = { readFile, m
     status ? { error: status.ptpError } : pmc(), runner('chronyc', ['-h', '127.0.0.1', '-n', 'tracking']), runner('chronyc', ['-h', '127.0.0.1', '-n', 'sources']),
     status ? { ok: status.servicesOk, error: status.servicesError } : getServices(),
     safeInterface(interfaceName) ? runner('ethtool', ['-T', interfaceName]) : Promise.resolve({ ok: false, stdout: '', error: 'Network interface not configured.' }),
-    settings.collectPhcLog ? runner('journalctl', ['--since=-5min', '--no-pager', '--output=short-iso', '--lines=200', '_COMM=phc2sys']) : Promise.resolve({ ok: false, stdout: '', error: 'Optional PHC journal monitoring is disabled.' }),
+    settings.collectPhcLog ? runner('journalctl', ['--since=-5min', '--no-pager', '--output=short-iso-precise', '--lines=200', '_COMM=phc2sys']) : Promise.resolve({ ok: false, stdout: '', error: 'Optional PHC journal monitoring is disabled.' }),
     runner('ps', ['-eo', 'pid=,comm='])
   ]);
   const ptp = status ? status.ptp : parsePmc(ptpResult.stdout);
@@ -206,13 +223,13 @@ export async function collect(settings, runner = run, filesystem = { readFile, m
   let link = null;
   if (safeInterface(interfaceName)) { try { link = (await filesystem.readFile(`/sys/class/net/${interfaceName}/operstate`, 'utf8')).trim(); } catch {} }
   hardware = { ...hardware, interface: interfaceName, link, available: hwResult.ok };
-  let phc = null;
+  let phc = null, phcSamples = [];
   let phcNote = 'Install and enable the isolated PHC journal collector to obtain servo measurements.';
   if (settings.phcSnapshot) {
-    try { const report = JSON.parse(await filesystem.readFile(settings.phcSnapshot, 'utf8')); phc = selectPhcSample(report.samples, interfaceName); phcNote = phc ? 'Recent phc2sys measurement from the isolated collector.' : 'PHC collector has no recent unambiguous measurement.'; }
+    try { const report = JSON.parse(await filesystem.readFile(settings.phcSnapshot, 'utf8')); phcSamples = selectPhcHistory(report.samples, interfaceName); phc = phcSamples.at(-1) ?? null; phcNote = phc ? 'Recent phc2sys measurement from the isolated collector.' : 'PHC collector has no recent unambiguous measurement.'; }
     catch (e) { if (['EACCES','EPERM'].includes(e.code)) phcNote = 'PHC snapshot exists but is not accessible to the dashboard. Run the PHC monitoring setup again or check directory permissions.'; else if (e instanceof SyntaxError) phcNote = 'PHC snapshot contains invalid JSON.'; else if (e.code !== 'ENOENT') phcNote = `PHC snapshot read failed (${e.code || 'unknown error'}).`; }
   }
-  if (!phc && settings.collectPhcLog) { phc = selectPhcSample(parsePhcSamples(phcResult.stdout), interfaceName); phcNote = phc ? 'Recent phc2sys measurement from journal.' : phcResult.error || 'No recent unambiguous phc2sys measurement.'; }
+  if (!phc && settings.collectPhcLog) { phcSamples = selectPhcHistory(parsePhcWindow(phcResult.stdout), interfaceName); phc = phcSamples.at(-1) ?? null; phcNote = phc ? 'Recent phc2sys measurement from journal.' : phcResult.error || 'No recent unambiguous phc2sys measurement.'; }
   issue('PTP management', Object.keys(ds).length && visiblePorts.length ? 'ok' : 'unavailable', Object.keys(ds).length && visiblePorts.length ? 'Read-only management replies received.' : ptpResult.error || 'No valid PTP dataset returned. Check the read-only socket and collector service.');
   issue('NTP tracking', trackingResult.ok && ntp.available ? 'ok' : 'unavailable', trackingResult.ok && ntp.available ? 'Chrony tracking received.' : trackingResult.error || 'No tracking data.');
   issue('NTP sources', sourcesResult.ok ? 'ok' : 'unavailable', sourcesResult.ok ? 'Chrony source report received.' : sourcesResult.error);
@@ -220,5 +237,5 @@ export async function collect(settings, runner = run, filesystem = { readFile, m
   issue('Clock processes', processResult.ok ? 'ok' : 'unavailable', processResult.ok ? `${processes.length} ptp4l/phc2sys/chronyd process(es) visible; process presence does not prove service health or lock.` : processResult.error);
   issue('NIC capabilities', hwResult.ok ? 'ok' : 'unavailable', hwResult.ok ? 'ethtool report received.' : hwResult.error);
   issue('PHC offset', phc ? 'ok' : 'unavailable', phcNote);
-  return { timestamp: new Date().toISOString(), config: config ? { ...config, path: settings.configPath } : null, ptp: { available: Object.keys(ds).length > 0 && visiblePorts.length > 0, domain: ds.domainNumber == null ? domain : integer(ds.domainNumber, domain, 0, 255), domainSource: ds.domainNumber == null ? (domain === null ? 'unknown' : 'configured') : 'live', state, clockIdentity: ds.clockIdentity ?? null, priority1: ds.priority1 ?? null, priority2: ds.priority2 ?? null, clockClass: ds.clockClass ?? null, clockAccuracy: ds.clockAccuracy ?? null, numberPorts: ds.numberPorts ?? null, utcOffset: tp.currentUtcOffset ?? null, utcOffsetValid: tp.currentUtcOffsetValid ?? null, ptpTimescale: tp.ptpTimescale ?? null, timeTraceable: tp.timeTraceable ?? null, frequencyTraceable: tp.frequencyTraceable ?? null, ports: visiblePorts }, ntp: { ...ntp, sources, selected: sources.find(s => s.state === '*')?.address ?? null }, hardware, phc, services, processes, diagnostics };
+  return { timestamp: new Date().toISOString(), config: config ? { ...config, path: settings.configPath } : null, ptp: { available: Object.keys(ds).length > 0 && visiblePorts.length > 0, domain: ds.domainNumber == null ? domain : integer(ds.domainNumber, domain, 0, 255), domainSource: ds.domainNumber == null ? (domain === null ? 'unknown' : 'configured') : 'live', state, clockIdentity: ds.clockIdentity ?? null, priority1: ds.priority1 ?? null, priority2: ds.priority2 ?? null, clockClass: ds.clockClass ?? null, clockAccuracy: ds.clockAccuracy ?? null, numberPorts: ds.numberPorts ?? null, utcOffset: tp.currentUtcOffset ?? null, utcOffsetValid: tp.currentUtcOffsetValid ?? null, ptpTimescale: tp.ptpTimescale ?? null, timeTraceable: tp.timeTraceable ?? null, frequencyTraceable: tp.frequencyTraceable ?? null, ports: visiblePorts }, ntp: { ...ntp, sources, selected: sources.find(s => s.state === '*')?.address ?? null }, hardware, phc, phcSamples, services, processes, diagnostics };
 }

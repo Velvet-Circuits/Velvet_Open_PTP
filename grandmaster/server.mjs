@@ -4,9 +4,9 @@ import { fileURLToPath } from 'node:url';
 import { settingsFromEnv, collect, discoverInterfaces } from './monitor.mjs';
 import { readJson } from './admin-broker.mjs';
 
-const VERSION = '0.3.4';
+const VERSION = '0.3.5';
 const publicDir = new URL('./public/', import.meta.url);
-const ASSETS = new Map([['/', ['index.html', 'text/html; charset=utf-8']], ['/style.css', ['style.css', 'text/css; charset=utf-8']], ['/app.js', ['app.js', 'text/javascript; charset=utf-8']], ['/admin.js', ['admin.js', 'text/javascript; charset=utf-8']]]);
+const ASSETS = new Map([['/', ['index.html', 'text/html; charset=utf-8']], ['/style.css', ['style.css', 'text/css; charset=utf-8']], ['/app.js', ['app.js', 'text/javascript; charset=utf-8']], ['/chart-model.js', ['chart-model.js', 'text/javascript; charset=utf-8']], ['/admin.js', ['admin.js', 'text/javascript; charset=utf-8']]]);
 
 const local = ip => ['127.0.0.1','::1','::ffff:127.0.0.1'].includes(ip);
 function proxyAdmin(method,path,authorization,body){
@@ -21,8 +21,27 @@ function proxyAdmin(method,path,authorization,body){
   });
 }
 
+// PHC history is independent of dashboard polling. Overlapping journal
+// windows backfill real samples that arrived between dashboard polls.
+export function mergePhcHistory(previous, snapshot, limit = 360) {
+  const active = snapshot.phc;
+  if (!active) return previous;
+  const matches = p => p.clock === active.clock && p.kind === active.kind;
+  const byTime = new Map(previous.filter(matches).map(p => [p.timestamp, p]));
+  for (const sample of [...(Array.isArray(snapshot.phcSamples) ? snapshot.phcSamples : []), active]) {
+    if (!sample || !matches(sample)) continue;
+    const time = Date.parse(sample.sampledAt);
+    if (!Number.isFinite(time)) continue;
+    const summary = sample.kind === 'summary';
+    if (summary ? !Number.isFinite(sample.rmsNs) || sample.rmsNs < 0 || !Number.isFinite(sample.maxNs) || sample.maxNs < sample.rmsNs : sample.kind !== 'individual' || !Number.isFinite(sample.offsetNs)) continue;
+    const timestamp = new Date(time).toISOString();
+    byTime.set(timestamp, { timestamp, clock: sample.clock, kind: sample.kind, phcOffsetNs: summary ? null : sample.offsetNs, phcRmsNs: summary ? sample.rmsNs : null, phcMaxNs: summary ? sample.maxNs : null });
+  }
+  return [...byTime.values()].sort((a,b) => Date.parse(a.timestamp) - Date.parse(b.timestamp)).slice(-Math.max(1, limit));
+}
+
 export function createMonitorServer({ settings = settingsFromEnv(), collectFn = collect, intervalMs = 10000, maxHistory = 360, adminEnabled = process.env.VELVET_ADMIN_ENABLED === '1', adminProxy=proxyAdmin, adminPort=8789 } = {}) {
-  let latest = null, history = [], collecting = false, closed = false, timer = null, lastFailure = null;
+  let latest = null, history = [], phcHistory = [], collecting = false, closed = false, timer = null, lastFailure = null;
   let interfaceCache=null,interfaceAt=0,interfaceScan=null;
   async function poll() {
     if (collecting || closed) return;
@@ -30,6 +49,7 @@ export function createMonitorServer({ settings = settingsFromEnv(), collectFn = 
     try {
       latest = await collectFn(settings);
       lastFailure = null;
+      phcHistory = mergePhcHistory(phcHistory, latest, maxHistory);
       // Do not duplicate the same phc2sys sample as a new measurement.
       const lastPhcTime = history.slice().reverse().find(x => x.phcSampledAt)?.phcSampledAt;
       const phc = latest.phc?.sampledAt && latest.phc.sampledAt !== lastPhcTime ? latest.phc : null;
@@ -57,7 +77,7 @@ export function createMonitorServer({ settings = settingsFromEnv(), collectFn = 
     }
     if (!['GET', 'HEAD'].includes(req.method)) { res.setHeader('Allow', 'GET, HEAD'); return json(405, { error: 'Read-only monitoring API' }); }
     if (path === '/api/status') return json(latest ? 200 : 503, { version: VERSION, mode: 'read-only', collecting, lastFailure, intervalMs, snapshot: latest });
-    if (path === '/api/history') return json(200, { points: history });
+    if (path === '/api/history') return json(200, { points: history, phcPoints: phcHistory });
     if (path === '/api/health') return json(latest && !lastFailure ? 200 : 503, { version: VERSION, ready: Boolean(latest && !lastFailure), lastSample: latest?.timestamp ?? null });
     if(path==='/api/interfaces'){
       try{if(!interfaceCache||Date.now()-interfaceAt>30000){if(!interfaceScan)interfaceScan=discoverInterfaces().then(rows=>{interfaceCache=rows;interfaceAt=Date.now();return rows;}).finally(()=>{interfaceScan=null;});await interfaceScan;}return json(200,{interfaces:interfaceCache});}catch{return json(503,{error:'Network interface discovery unavailable.'});}

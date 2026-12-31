@@ -1,4 +1,4 @@
-# Velvet Open PTP Grandmaster — v0.3.4 preview
+# Velvet Open PTP Grandmaster — v0.3.5 preview
 
 A web dashboard and optional managed LinuxPTP Grandmaster with a Chrony reference. Monitoring runs as a separate, unprivileged service. There are two installation modes:
 
@@ -177,7 +177,7 @@ The UI reports unavailable data rather than fabricating a zero offset or a locke
 - `MASTER` means a PTP port reports master/server state through management data; it is **not** proof of absolute time accuracy, multicast delivery or client synchronization.
 - The NTP offset reflects Chrony's clock estimation; PHC statistics reflect recent local `phc2sys` servo measurements, not an independent time measurement or a remote PTP client's offset. The reported clock-reading delay is not network path delay.
 - Hardware timestamping is a NIC capability, not a proof that every timestamp is hardware-generated.
-- History is kept in memory (up to 360 collection cycles); export a snapshot using the dashboard. Data is lost when the service restarts.
+- History is kept in memory (up to 360 dashboard poll points and 360 distinct PHC measurements). PHC history uses original journal timestamps and backfills recent samples from overlapping collector windows (up to 60 seconds). Repeated polls never create artificial zeroes or discontinuities. The PHC plot breaks when successive timestamps differ by more than 15 seconds for the managed ten-second summary cadence, or 3 seconds for individual one-second measurements. Non-default reporting cadences may need different gap thresholds. The NTP plot is unchanged. Export a snapshot using the dashboard. Older history is lost when the service restarts, although recent PHC measurements can be recovered from the journal.
 - Configuration displayed includes selected global values and software defaults; live PTP fields are displayed separately. The adopted mode edits only supported global fields; the managed mode owns the complete single-interface profile.
 - `/api/health` reports monitoring-process readiness only, not Grandmaster health.
 

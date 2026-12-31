@@ -1,7 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { parsePmc, parsePtpConfig, parseTracking, parseSources, parsePhcLog, parsePhcSamples, selectPhcSample, parseHardware, parseServices, parseClockProcesses, collect, collectManagementStatus, settingsFromEnv } from '../monitor.mjs';
-import { createMonitorServer } from '../server.mjs';
+import { parsePmc, parsePtpConfig, parseTracking, parseSources, parsePhcLog, parsePhcSamples, parsePhcWindow, selectPhcHistory, selectPhcSample, parseHardware, parseServices, parseClockProcesses, collect, collectManagementStatus, settingsFromEnv } from '../monitor.mjs';
+import { createMonitorServer, mergePhcHistory } from '../server.mjs';
+import { phcPlotPoints } from '../public/chart-model.js';
 import { once } from 'node:events';
 
 // Representative synthetic command output. These are test fixtures, not real measurements.
@@ -43,6 +44,33 @@ test('phc2sys -u summary reports RMS, absolute max, frequency and clock-read del
   assert.equal(parsePhcLog(line, Date.parse('2026-01-01T10:01:01Z')), null);
   const samples = parsePhcSamples(`${line}\n${line.replace('eth0', 'eth1')}`, now); assert.equal(samples.length, 2); assert.equal(selectPhcSample(samples, 'eth0', now).clock, 'eth0'); assert.equal(selectPhcSample(samples, 'eth2', now), null);
 });
+test('PHC collector retains overlapping real samples instead of only the latest per clock', () => {
+  const now=Date.parse('2026-01-01T10:00:40Z');
+  const line=(sec,rms,clock='eth0')=>`2026-01-01T10:00:${sec}.123456+00:00 host node[123]: phc2sys[456]: phc2sys[567.444]: ${clock} rms ${rms} max 320 freq -21000 +/- 10 delay 324 +/- 2`;
+  const log=[line('00',10),line('10',20),line('20',30),line('20',30),line('30',40),line('31',50,'eth1')].join('\n');
+  const all=parsePhcWindow(log,now),selected=selectPhcHistory(all,'eth0',now);
+  assert.equal(all.length,5);assert.deepEqual(selected.map(x=>x.rmsNs),[10,20,30,40]);
+  assert.equal(selected[0].sampledAt,'2026-01-01T10:00:00.123Z');
+  assert.equal(selectPhcSample(all,'eth0',now).rmsNs,40);assert.equal(selectPhcSample(all,'eth2',now),null);
+  assert.equal(parsePhcSamples(log,now).length,2);
+});
+test('PHC history backfills skipped polls, deduplicates timestamps, and preserves real gaps', () => {
+  const t=Date.parse('2026-01-01T10:00:00Z');
+  const sample=(sec,rms,clock='eth0')=>({clock,kind:'summary',sampledAt:new Date(t+sec*1000).toISOString(),rmsNs:rms,maxNs:rms*2});
+  const a=sample(0,100),b=sample(10,200),c=sample(20,300),d=sample(40,400);
+  let history=mergePhcHistory([],{phc:a,phcSamples:[a]});
+  history=mergePhcHistory(history,{phc:a,phcSamples:[a]});assert.equal(history.length,1);
+  history=mergePhcHistory(history,{phc:c,phcSamples:[c,b,a]});assert.equal(history.length,3);
+  history=mergePhcHistory(history,{phc:d,phcSamples:[d,c,b]});assert.equal(history.length,4);
+  assert.deepEqual(phcPlotPoints(history,'phcRmsNs',15000),[
+    {time:t,value:100,connect:false},{time:t+10000,value:200,connect:true},{time:t+20000,value:300,connect:true},{time:t+40000,value:400,connect:false}
+  ]);
+  assert.deepEqual(phcPlotPoints(history,'phcMaxNs',15000).map(p=>p.connect),[false,true,true,false]);
+  assert.equal(mergePhcHistory(history,{phc:null}).length,4);
+  assert.equal(mergePhcHistory(history,{phc:d},2).length,2);
+  const other=sample(50,150,'eth1');assert.equal(mergePhcHistory(history,{phc:other,phcSamples:[other,d]}).length,1);
+  assert.deepEqual(phcPlotPoints([{timestamp:a.sampledAt,phcRmsNs:null}], 'phcRmsNs',15000),[]);
+});
 test('systemd multi-unit state parsing', () => { const s = parseServices(services); assert.equal(s.length, 2); assert.equal(s[0].mainPid, 123); assert.equal(s[1].load, 'not-found'); });
 test('collector queries only read-only management commands and reports missing measurements', async () => {
   const settings = { configPath: '/config', runtimeDir: '/run/velvet', service: 'ptp-grandmaster.service', collectPhcLog: false };
@@ -55,7 +83,8 @@ test('collector queries only read-only management commands and reports missing m
   const args = calls.find(x => x[0] === 'pmc')[1]; assert.ok(args.includes('/var/run/ptp4lro')); assert.ok(args.includes('10')); assert.ok(args.filter(x => x.startsWith('GET ')).length === 4); assert.ok(!args.some(x => /^(SET|CMD) /.test(x)));
   const missing = await collect(settings, async () => ({ ok: false, stdout: '', error: 'unavailable' }), { ...fs, readFile: async () => { throw Error('missing'); } }); assert.equal(missing.ptp.available, false); assert.equal(missing.ptp.state, 'UNKNOWN'); assert.equal(missing.ntp.available, false); assert.equal(missing.phc, null);
   const recent = { clock:'ens1f1np1', kind:'summary', sampledAt:new Date().toISOString(), rmsNs:120, maxNs:310, freqPpb:-20000, freqStdPpb:100, delayNs:320, delayStdNs:2 };
-  const withPhc = await collect({ ...settings, phcSnapshot:'/snapshot.json' }, runner, { ...fs, readFile: async p => p === '/snapshot.json' ? JSON.stringify({ samples:[recent] }) : fs.readFile(p) }); assert.equal(withPhc.phc.rmsNs, 120);
+  const earlier={...recent,sampledAt:new Date(Date.parse(recent.sampledAt)-10000).toISOString(),rmsNs:80};
+  const withPhc = await collect({ ...settings, phcSnapshot:'/snapshot.json' }, runner, { ...fs, readFile: async p => p === '/snapshot.json' ? JSON.stringify({ samples:[recent,earlier] }) : fs.readFile(p) }); assert.equal(withPhc.phc.rmsNs, 120);assert.deepEqual(withPhc.phcSamples.map(s=>s.rmsNs),[80,120]);
   const denied = await collect({ ...settings, phcSnapshot:'/snapshot.json' }, runner, { ...fs, readFile: async p => { if (p === '/snapshot.json') throw Object.assign(new Error('permission denied'), { code:'EACCES' }); return fs.readFile(p); } }); assert.equal(denied.phc, null); assert.match(denied.diagnostics.find(d => d.name === 'PHC offset').message, /not accessible/);
 });
 test('one-shot status collector uses standard PMC socket and only GET/show queries', async () => {
@@ -94,11 +123,13 @@ test('dashboard reads status snapshots, rejects stale data and never falls back 
 });
 
 test('HTTP server serves dashboard and read-only API, rejects mutations and unknown paths', async t => {
-  const server = createMonitorServer({ intervalMs: 100000, collectFn: async () => ({ timestamp: new Date().toISOString(), ntp: { available: true, synchronized: true, lastOffsetSec: 0.0001 }, phc: null }) });
+  const recent={clock:'eth0',kind:'summary',sampledAt:'2026-01-01T10:00:10Z',rmsNs:50,maxNs:150},earlier={...recent,sampledAt:'2026-01-01T10:00:00Z',rmsNs:30};
+  const server = createMonitorServer({ intervalMs: 100000, collectFn: async () => ({ timestamp: new Date().toISOString(), ntp: { available: true, synchronized: true, lastOffsetSec: 0.0001 }, phc:recent, phcSamples:[earlier,recent] }) });
   server.listen(0, '127.0.0.1'); await once(server, 'listening'); t.after(() => new Promise(resolve => server.close(resolve)));
   const base = `http://127.0.0.1:${server.address().port}`;
   const home = await fetch(base); assert.equal(home.status, 200); assert.match(await home.text(), /Velvet Open PTP/);
   const status = await fetch(`${base}/api/status`); assert.equal(status.status, 200); assert.equal((await status.json()).mode, 'read-only');
-  const history = await fetch(`${base}/api/history`); assert.equal((await history.json()).points[0].ntpLastOffsetUs, 100);
+  const history = await fetch(`${base}/api/history`);const payload=await history.json();assert.equal(payload.points[0].ntpLastOffsetUs, 100);assert.deepEqual(payload.phcPoints.map(p=>p.phcRmsNs),[30,50]);
+  const model=await fetch(`${base}/chart-model.js`);assert.equal(model.status,200);assert.match(await model.text(),/export function phcPlotPoints/);
   assert.equal((await fetch(`${base}/api/status`, { method: 'POST' })).status, 405); assert.equal((await fetch(`${base}/server.mjs`)).status, 404);
 });
