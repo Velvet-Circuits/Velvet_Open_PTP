@@ -1,9 +1,9 @@
-# Velvet Open PTP Grandmaster — v0.3.0 preview
+# Velvet Open PTP Grandmaster — v0.3.1 preview
 
 A web dashboard and optional managed LinuxPTP Grandmaster with a Chrony reference. Monitoring runs as a separate, unprivileged service. There are two installation modes:
 
 - **Adopted**: monitor and manage supported settings on an existing LinuxPTP installation without replacing its clock services. Existing installations remain in this mode after upgrading.
-- **Managed**: fresh-host provisioning installs a dedicated service that supervises LinuxPTP and the PHC servo, with a single validated profile managed from the web UI. The mode is a development preview and requires real-hardware validation.
+- **Managed**: fresh-host provisioning or a supported adopted-host migration installs a dedicated service that supervises LinuxPTP and the PHC servo, with a single validated profile managed from the web UI. The mode is a development preview and requires real-hardware validation.
 
 ## Requirements
 
@@ -61,13 +61,36 @@ After successful independent client/clock validation, enable startup at boot wit
 
 - One systemd unit supervises both `phc2sys` and `ptp4l`. It checks that no other LinuxPTP process is active and that the selected NIC is up with hardware TX/RX timestamping and a PHC.
 - Chrony must report synchronization (remaining correction at most 1 ms) and normal leap status before the PHC servo is started. `phc2sys` runs in the **system clock → NIC PHC** direction with the configured explicit TAI−UTC offset. Before allowing `ptp4l` to start, it requires a recent PHC sample with RMS ≤10,000 ns and maximum ≤50,000 ns. These are startup sanity limits, not guarantees of end-to-end accuracy.
-- PTP startup is further checked using the read-only PMC socket: domain, MASTER/server port, priorities, selected interface, delay mechanism and configured UTC offset/PTP timescale must match. The engine tells systemd it is ready only after these checks. It stops both children if either exits; persistent stale/severely out-of-bounds PHC samples or loss of NTP synchronization also stop the engine. A failed clock does not automatically restart; inspect its journal before restarting it.
+- After detecting the expected MASTER port, the privileged managed supervisor sets the fixed conservative grandmaster time properties over the local writable PMC socket, then verifies them via the read-only socket. Domain, port identity, priorities, interface, delay mechanism, intervals, clock quality, UTC offset validity, PTP timescale, leap flags, traceability and NTP time source must match. Brief initial announcements may precede final initialization, as with the original adopted initialization script. The dashboard cannot issue arbitrary PMC SET commands. The engine tells systemd it is ready only after these checks. It stops both children if either exits; persistent stale/severely out-of-bounds PHC samples or loss of NTP synchronization also stop the engine. A failed clock does not automatically restart; inspect its journal before restarting it.
 - The TAI−UTC offset must be explicitly maintained. On a reported pending leap event the engine records a persistent review marker at `/var/lib/velvet-ptp-grandmaster/leap-review.json` and refuses to start while that marker exists. After verifying the correct offset against a trusted reference and updating the profile while stopped, an administrator must deliberately remove only that marker, then start the clock again. Automatic leap-second handling is not implemented. Do not use the fixed-offset preview for unattended standards-certified timing.
 - A single interface, two-step hardware timestamping, server-only behavior, conservative clock class 248 and unknown advertised clock accuracy are used. UDPv4, UDPv6 and L2 transport and E2E/P2P mechanisms are configurable; these combinations are not claims of AES67, SMPTE ST 2059, gPTP or telecom profile compliance. Independent validation is necessary, including any network switches and clients. The NIC must not be used by another process that disciplines the same PHC.
 
-### Existing-host migration (read-only precheck)
+### Existing-host migration (controlled preview)
 
-Do not use the fresh installer for migration. Run `sudo bash deploy/check-migration.sh` on the existing Grandmaster to inspect its service ownership and selected configuration. The script does not change or stop anything. Review the output before sharing it; custom scripts and the actual time properties must be reviewed before a planned cutover. No automatic migration or service replacement is implemented yet.
+Do not use the fresh installer for migration. This preview supports only the specific adopted layout with `ptp-grandmaster.service`, `ptp-grandmaster-phc.service`, `/etc/linuxptp/grandmaster.conf` and `/usr/local/sbin/ptp-grandmaster-init.sh`. Both services must be active and enabled, with their expected single LinuxPTP processes. Unsupported configurations, conflicting services, custom unit drop-ins and unexpected live PTP time properties are refused rather than silently converted. Review the existing initialization script and units first.
+
+```bash
+sudo bash deploy/check-migration.sh
+sudo bash deploy/migrate-adopted-grandmaster.sh --prepare
+```
+
+Preparation backs up the original profile, both unit files, initialization script and dashboard settings in the root-only `/var/lib/velvet-open-ptp-migration` directory. It compares the original configuration against live read-only management datasets and generates a candidate managed profile, preserving the existing interface, domain, priorities, transport, timing intervals and verified TAI-UTC offset. Chrony remains unchanged. Preparation neither stops clocks nor switches the dashboard to Managed. Review the result before continuing; do not share secrets or raw configuration files publicly.
+
+Only during an explicitly approved maintenance window on an isolated or otherwise safe network, with client interruption acceptable:
+
+```bash
+sudo bash deploy/migrate-adopted-grandmaster.sh --cutover --confirm-interruption
+```
+
+The script revalidates the original installation, pauses administration, stops and disables the old clock units, starts the managed supervisor and verifies the live management datasets before switching the dashboard. No original unit or configuration is deleted. On cutover failure it attempts to stop the managed clock and restore the old services and dashboard configuration, refusing to start competing clocks. Independent client timing validation is still required. Recovery from a failed rollback or power loss requires administrator review; it is not guaranteed automatic recovery.
+
+To restore the adopted mode after cutover, during another maintenance window:
+
+```bash
+sudo bash deploy/migrate-adopted-grandmaster.sh --rollback --confirm-interruption
+```
+
+The new managed unit and profile remain on disk but disabled after rollback for inspection. Preparation is deliberately one-time until the saved state has been reviewed. Do not remove backups or rerun blindly. Real Linux/systemd cutover and recovery testing is still required; preparation is the first validation step.
 
 ## Optional configuration and service control
 
@@ -164,7 +187,7 @@ Tests use representative synthetic command output and a local HTTP server; they 
 
 - Validate on the reference Ubuntu 26.04 Grandmaster.
 - Add persistent history, service-side alerts, TLS and multi-user authentication.
-- Validate the fresh-host installer, managed engine and recovery on real Ubuntu hardware; implement reviewed migration of existing Grandmasters and automatic leap-second handling.
+- Validate the fresh-host installer, managed engine and recovery on real Ubuntu hardware; validate controlled migration/recovery on real hardware, extend support for other adopted layouts, and implement automatic leap-second handling.
 - Add optional PTP client discovery/telemetry and validate profile-specific behavior.
 
 Original code: MIT. See repository [LICENSE](../LICENSE) and [third-party notices](../THIRD_PARTY.md).

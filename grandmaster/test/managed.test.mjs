@@ -6,12 +6,13 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {defaultManaged,renderManaged,parseManaged,editManaged,phcArgs,ptpArgs,MANAGED_CONFIG,MANAGED_UNIT} from '../managed-model.mjs';
-import {superviseManaged,phcStartupReady,managedMasterReady} from '../managed-engine.mjs';
+import {superviseManaged,phcStartupReady,managedMasterReady,grandmasterSettingsCommand} from '../managed-engine.mjs';
+import {inspectAdopted,buildMigrationProfile,switchDashboardEnv,verifyManagedLive} from '../migration-model.mjs';
 import {createAdminManager} from '../admin-manager.mjs';
 import {parsePhcSamples} from '../monitor.mjs';
 const config=defaultManaged({domain:10,interface:'eth0',utcOffset:37});
 const text=renderManaged(config);
-function management(v){return `aabbcc.fffe.ddeeff-0 seq 0 RESPONSE MANAGEMENT DEFAULT_DATA_SET\n domainNumber ${v.domain}\n priority1 ${v.priority1}\n priority2 ${v.priority2}\naabbcc.fffe.ddeeff-1 seq 1 RESPONSE MANAGEMENT PORT_DATA_SET\n portState MASTER\n delayMechanism ${v.delayMechanism==='E2E'?1:2}\n logSyncInterval ${v.logSyncInterval}\n logAnnounceInterval ${v.logAnnounceInterval}\n logMinDelayReqInterval ${v.logMinDelayReqInterval}\naabbcc.fffe.ddeeff-1 seq 2 RESPONSE MANAGEMENT PORT_PROPERTIES_NP\n portIdentity aabbcc.fffe.ddeeff-1\n interface ${v.interface}\naabbcc.fffe.ddeeff-0 seq 3 RESPONSE MANAGEMENT TIME_PROPERTIES_DATA_SET\n currentUtcOffset ${v.utcOffset}\n ptpTimescale 1\n`;}
+function management(v){return `aabbcc.fffe.ddeeff-0 seq 0 RESPONSE MANAGEMENT DEFAULT_DATA_SET\n domainNumber ${v.domain}\n priority1 ${v.priority1}\n priority2 ${v.priority2}\n clockClass 248\n clockAccuracy 0xfe\n offsetScaledLogVariance 0xffff\naabbcc.fffe.ddeeff-1 seq 1 RESPONSE MANAGEMENT PORT_DATA_SET\n portState MASTER\n delayMechanism ${v.delayMechanism==='E2E'?1:2}\n logSyncInterval ${v.logSyncInterval}\n logAnnounceInterval ${v.logAnnounceInterval}\n logMinDelayReqInterval ${v.logMinDelayReqInterval}\naabbcc.fffe.ddeeff-1 seq 2 RESPONSE MANAGEMENT PORT_PROPERTIES_NP\n portIdentity aabbcc.fffe.ddeeff-1\n interface ${v.interface}\naabbcc.fffe.ddeeff-0 seq 3 RESPONSE MANAGEMENT TIME_PROPERTIES_DATA_SET\n currentUtcOffset ${v.utcOffset}\n currentUtcOffsetValid 1\n ptpTimescale 1\n leap61 0\n leap59 0\n timeTraceable 0\n frequencyTraceable 0\n timeSource 0x50\n`;}
 test('managed profile owns only a conservative single-interface hardware Grandmaster and round-trips exactly',()=>{
   assert.deepEqual(parseManaged(text),config);assert.match(text,/clockClass 248\nclockAccuracy 0xFE/);assert.match(text,/time_stamping hardware/);assert.match(text,/\[eth0\]\nserverOnly 1/);
   const updated=parseManaged(editManaged(text,{priority1:99},{domain:11,interface:'eth1',transport:'L2',delayMechanism:'P2P',utcOffset:37}));assert.equal(updated.domain,11);assert.equal(updated.interface,'eth1');assert.equal(updated.priority1,99);assert.equal(updated.transport,'L2');
@@ -31,6 +32,18 @@ test('live managed readiness validates domain, interface, role, time scale, offs
   for(const wrong of [actual.replace('domainNumber 10','domainNumber 11'),actual.replace('interface eth0','interface eth1'),actual.replace('portState MASTER','portState LISTENING'),actual.replace('currentUtcOffset 37','currentUtcOffset 0'),actual.replace('ptpTimescale 1','ptpTimescale 0'),actual.replace('delayMechanism 1','delayMechanism 2')])assert.equal(managedMasterReady(wrong,config),false);
   const sample=parsePhcSamples(`${new Date().toISOString()} host node[1]: phc2sys[2]: phc2sys[123.10]: eth0 rms 150 max 500 freq -21000 +/- 10 delay 324 +/- 3`)[0];assert.equal(phcStartupReady(sample,'eth0'),true);assert.equal(phcStartupReady(sample,'eth1'),false);assert.equal(phcStartupReady({...sample,rmsNs:20000},'eth0'),false);
 });
+const adopted='[global]\ndomainNumber 10\npriority1 128\npriority2 128\nclockClass 248\nclockAccuracy 0xFE\nnetwork_transport UDPv4\ndelay_mechanism E2E\ntime_stamping hardware\ntwoStepFlag 1\nptp_minor_version 0\nlogAnnounceInterval 1\nlogSyncInterval 0\nlogMinDelayReqInterval 0\nignore_transport_specific 1\n[eth0]\nserverOnly 1\n';
+test('migration imports the strict NTP-backed adopted profile and preserves transport-specific behavior',()=>{
+  assert.equal(inspectAdopted(adopted).iface,'eth0');const generated=buildMigrationProfile(adopted,management(config));const p=parseManaged(generated);
+  assert.equal(p.ignoreTransportSpecific,1);assert.equal(p.utcOffset,37);assert.equal(p.domain,10);assert.match(generated,/timeSource 0x50\nignore_transport_specific 1/);
+  assert.ok(verifyManagedLive(generated,management(p)));assert.match(grandmasterSettingsCommand(p),/currentUtcOffset 37 leap61 0 leap59 0 currentUtcOffsetValid 1 ptpTimescale 1 timeTraceable 0 frequencyTraceable 0 timeSource 0x50$/);
+  assert.throws(()=>buildMigrationProfile(adopted,management(config).replace('currentUtcOffsetValid 1','currentUtcOffsetValid 0')));assert.throws(()=>buildMigrationProfile(adopted,management(config).replace('timeSource 0x50','timeSource 0xa0')));assert.throws(()=>buildMigrationProfile(adopted.replace('priority1 128','priority1 128\npriority1 127'),management(config)));assert.throws(()=>buildMigrationProfile(adopted.replace('priority1 128','priority1 128\nunknown_option 1'),management(config)));assert.throws(()=>buildMigrationProfile(adopted+'[eth1]\nserverOnly 1\n',management(config)));
+});
+test('migration switches only two dashboard settings and rejects conflicting overrides',()=>{
+  const env='VELVET_LISTEN_HOST=127.0.0.1\nVELVET_PTP_CONFIG=/etc/linuxptp/grandmaster.conf\nVELVET_PTP_SERVICE=ptp-grandmaster.service\n# VELVET_PTP_DOMAIN=10\n';
+  const switched=switchDashboardEnv(env);assert.match(switched,/VELVET_PTP_CONFIG=\/etc\/linuxptp\/velvet-grandmaster.conf/);assert.match(switched,/VELVET_PTP_SERVICE=velvet-ptp-grandmaster.service/);assert.match(switched,/VELVET_LISTEN_HOST=127.0.0.1/);assert.match(switched,/# VELVET_PTP_DOMAIN=10/);assert.throws(()=>switchDashboardEnv(env+'VELVET_PTP_DOMAIN=10\n'));assert.throws(()=>switchDashboardEnv(env.replace('ptp-grandmaster.service','other.service')));
+});
+test('v0.3.0 managed profiles are still readable; no-op edits do not rewrite them',()=>{const legacy=renderManaged(config,true);assert.deepEqual(parseManaged(legacy),config);assert.equal(editManaged(legacy,{},{}),legacy);assert.match(editManaged(legacy,{priority1:99},{}),/configuration v2/);});
 function lifecycle(){
   const events=[];let phcExit,ptpExit,ready;
   const notified=new Promise(resolve=>{ready=resolve;});
