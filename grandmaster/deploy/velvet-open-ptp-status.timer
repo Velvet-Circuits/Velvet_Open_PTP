@@ -1,0 +1,11 @@
+[Unit]
+Description=Refresh Velvet Open PTP management status
+
+[Timer]
+OnBootSec=2s
+OnUnitActiveSec=10s
+AccuracySec=1s
+Unit=velvet-open-ptp-status.service
+
+[Install]
+WantedBy=timers.target

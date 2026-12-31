@@ -1,0 +1,17 @@
+[Unit]
+Description=Velvet Open PTP read-only PTP and systemd status collector
+
+[Service]
+Type=oneshot
+User=root
+Group=root
+EnvironmentFile=/etc/velvet-open-ptp/dashboard.env
+WorkingDirectory=/opt/velvet-open-ptp/grandmaster
+ExecStart=/usr/bin/node /opt/velvet-open-ptp/grandmaster/status-collector.mjs
+RuntimeDirectory=velvet-open-ptp-status
+RuntimeDirectoryMode=0755
+RuntimeDirectoryPreserve=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+UMask=0022
+TimeoutStartSec=15s

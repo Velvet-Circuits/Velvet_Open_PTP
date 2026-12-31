@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { parsePmc, parsePtpConfig, parseTracking, parseSources, parsePhcLog, parsePhcSamples, selectPhcSample, parseHardware, parseServices, parseClockProcesses, collect } from '../monitor.mjs';
+import { parsePmc, parsePtpConfig, parseTracking, parseSources, parsePhcLog, parsePhcSamples, selectPhcSample, parseHardware, parseServices, parseClockProcesses, collect, collectManagementStatus, settingsFromEnv } from '../monitor.mjs';
 import { createMonitorServer } from '../server.mjs';
 import { once } from 'node:events';
 
@@ -58,6 +58,41 @@ test('collector queries only read-only management commands and reports missing m
   const withPhc = await collect({ ...settings, phcSnapshot:'/snapshot.json' }, runner, { ...fs, readFile: async p => p === '/snapshot.json' ? JSON.stringify({ samples:[recent] }) : fs.readFile(p) }); assert.equal(withPhc.phc.rmsNs, 120);
   const denied = await collect({ ...settings, phcSnapshot:'/snapshot.json' }, runner, { ...fs, readFile: async p => { if (p === '/snapshot.json') throw Object.assign(new Error('permission denied'), { code:'EACCES' }); return fs.readFile(p); } }); assert.equal(denied.phc, null); assert.match(denied.diagnostics.find(d => d.name === 'PHC offset').message, /not accessible/);
 });
+test('one-shot status collector uses standard PMC socket and only GET/show queries', async () => {
+  const calls = [];
+  const runner = async (command, args) => { calls.push([command,args]); return { ok:true, stdout:command.endsWith('/pmc') ? pmc : services, error:'' }; };
+  const settings = { ...settingsFromEnv({}), configPath:'/config' };
+  const fs = { readFile:async () => config };
+  const report = await collectManagementStatus(settings, runner, fs);
+  assert.equal(report.ptp.PORT_DATA_SET[0].fields.portState, 'MASTER');
+  assert.equal(report.services[0].active, 'active');
+  const args = calls[0][1];
+  assert.deepEqual(args.slice(0,7), ['-u','-b','0','-d','10','-s','/var/run/ptp4lro']);
+  assert.equal(args.includes('-i'), false);
+  assert.ok(args.slice(7).every(x => x.startsWith('GET ')));
+  assert.ok(calls.slice(1).every(([cmd,args]) => cmd === '/usr/bin/systemctl' && args.includes('show')));
+  calls.length = 0;
+  const invalid = await collectManagementStatus({ ...settings, socketOverride:'/run/ptp4l' }, runner, fs);
+  assert.deepEqual(invalid.ptp, {});
+  assert.ok(calls.every(([cmd]) => !cmd.endsWith('/pmc')));
+});
+
+test('dashboard reads status snapshots, rejects stale data and never falls back to PMC or systemctl', async () => {
+  const calls = [];
+  const runner = async (command, args) => { calls.push(command); return { ok:true, stdout:command === 'chronyc' ? args.includes('tracking') ? tracking : sources : command === 'ethtool' ? hardware : '', error:'' }; };
+  const settings = { ...settingsFromEnv({}), configPath:'/config', statusSnapshot:'/status', phcSnapshot:null };
+  const report = { generatedAt:new Date().toISOString(), ptp:parsePmc(pmc), services:parseServices(services), servicesOk:true };
+  const fs = { readFile:async path => path === '/config' ? config : path === '/status' ? JSON.stringify(report) : 'up' };
+  const result = await collect(settings, runner, fs);
+  assert.equal(result.ptp.state, 'MASTER'); assert.equal(result.ptp.available, true); assert.equal(result.services[0].active, 'active');
+  report.generatedAt = new Date(Date.now() - 61000).toISOString();
+  const stale = await collect(settings, runner, fs);
+  assert.equal(stale.ptp.state, 'UNKNOWN'); assert.equal(stale.services.length, 0); assert.match(stale.diagnostics.find(d=>d.name==='Services').message, /stale/);
+  const missing = await collect(settings, runner, { readFile:async path => { if (path === '/status') throw Object.assign(new Error('missing'), { code:'ENOENT' }); return fs.readFile(path); } });
+  assert.equal(missing.ptp.available, false); assert.match(missing.diagnostics.find(d=>d.name==='PTP management').message, /Enable the isolated status collector/);
+  assert.ok(!calls.includes('pmc') && !calls.includes('systemctl'));
+});
+
 test('HTTP server serves dashboard and read-only API, rejects mutations and unknown paths', async t => {
   const server = createMonitorServer({ intervalMs: 100000, collectFn: async () => ({ timestamp: new Date().toISOString(), ntp: { available: true, synchronized: true, lastOffsetSec: 0.0001 }, phc: null }) });
   server.listen(0, '127.0.0.1'); await once(server, 'listening'); t.after(() => new Promise(resolve => server.close(resolve)));

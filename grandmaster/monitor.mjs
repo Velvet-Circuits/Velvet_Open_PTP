@@ -112,7 +112,40 @@ const safeUnit = (name, fallback) => /^[\w.@-]+\.service$/.test(name ?? '') ? na
 const safeInterface = name => typeof name === 'string' && /^[A-Za-z0-9_.:-]{1,15}$/.test(name);
 
 export function settingsFromEnv(env = process.env) {
-  return { configPath: env.VELVET_PTP_CONFIG || '/etc/linuxptp/grandmaster.conf', domainOverride: env.VELVET_PTP_DOMAIN, socketOverride: env.VELVET_PTP_RO_SOCKET, interfaceOverride: env.VELVET_PTP_INTERFACE, runtimeDir: env.VELVET_RUNTIME_DIR || '/run/velvet-open-ptp', service: safeUnit(env.VELVET_PTP_SERVICE, 'ptp-grandmaster.service'), phcSnapshot: env.VELVET_PHC_SNAPSHOT || '/run/velvet-open-ptp-phc/latest.json', collectPhcLog: env.VELVET_PHC_LOG === '1' };
+  return { configPath: env.VELVET_PTP_CONFIG || '/etc/linuxptp/grandmaster.conf', domainOverride: env.VELVET_PTP_DOMAIN, socketOverride: env.VELVET_PTP_RO_SOCKET, interfaceOverride: env.VELVET_PTP_INTERFACE, runtimeDir: env.VELVET_RUNTIME_DIR || '/run/velvet-open-ptp', service: safeUnit(env.VELVET_PTP_SERVICE, 'ptp-grandmaster.service'), statusSnapshot: '/run/velvet-open-ptp-status/latest.json', phcSnapshot: env.VELVET_PHC_SNAPSHOT || '/run/velvet-open-ptp-phc/latest.json', collectPhcLog: env.VELVET_PHC_LOG === '1' };
+}
+
+// Used by the one-shot collector, never by an HTTP request. Root's standard
+// PMC reply socket is permitted by the distribution's ptp4l AppArmor profile.
+export async function collectManagementStatus(settings, runner = run, filesystem = { readFile }) {
+  let g = {};
+  try { g = parsePtpConfig(await filesystem.readFile(settings.configPath, 'utf8')).global; } catch {}
+  const domain = integer(settings.domainOverride ?? g.domainNumber, null, 0, 255);
+  const socket = settings.socketOverride || g.uds_ro_address || '/var/run/ptp4lro';
+  const transport = integer(g.transportSpecific, 0, 0, 255);
+  const validSocket = socket.startsWith('/') && socket.length <= 95 && !/\0/.test(socket) && !['/run/ptp4l', '/var/run/ptp4l'].includes(socket);
+  const units = [...new Set([safeUnit(settings.service, 'ptp-grandmaster.service'), 'ptp4l.service', 'phc2sys.service', 'chrony.service'])];
+  const [ptpResult, ...serviceResults] = await Promise.all([
+    domain !== null && validSocket ? runner('/usr/sbin/pmc', ['-u', '-b', '0', '-d', String(domain), ...(transport ? ['-t', transport.toString(16)] : []), '-s', socket, 'GET DEFAULT_DATA_SET', 'GET PORT_DATA_SET', 'GET TIME_PROPERTIES_DATA_SET', 'GET PORT_PROPERTIES_NP'], 8000) : Promise.resolve({ ok: false, stdout: '' }),
+    ...units.map(unit => runner('/usr/bin/systemctl', ['--system', 'show', '--no-pager', '--property=Id,Description,LoadState,ActiveState,SubState,MainPID', '--', unit]))
+  ]);
+  const ptp = parsePmc(ptpResult.stdout);
+  const datasets = Object.fromEntries(['DEFAULT_DATA_SET', 'PORT_DATA_SET', 'TIME_PROPERTIES_DATA_SET', 'PORT_PROPERTIES_NP'].filter(k => ptp[k]).map(k => [k, ptp[k]]));
+  const services = [...new Map(serviceResults.flatMap(r => parseServices(r.stdout)).filter(s => units.includes(s.id)).map(s => [s.id, s])).values()];
+  return { generatedAt: new Date().toISOString(), ptp: datasets, services, servicesOk: serviceResults.every(r => r.ok), ptpError: domain === null ? 'PTP domain not known.' : !validSocket ? 'Invalid read-only PTP socket.' : !Object.keys(datasets).length ? 'No PTP management replies received by the collector.' : '', servicesError: services.length ? '' : 'No systemd service replies received by the collector.' };
+}
+
+async function loadManagementStatus(path, filesystem) {
+  const unavailable = message => ({ ptp: {}, services: [], servicesOk: false, ptpError: message, servicesError: message });
+  try {
+    const report = JSON.parse(await filesystem.readFile(path, 'utf8'));
+    const age = Date.now() - Date.parse(report.generatedAt);
+    if (!Number.isFinite(age) || age < -10000 || age > 60000) return unavailable('Management collector snapshot is stale. Check its timer and service.');
+    if (!report.ptp || typeof report.ptp !== 'object' || Array.isArray(report.ptp) || !Array.isArray(report.services) || Object.values(report.ptp).some(rows => !Array.isArray(rows) || rows.some(row => !row || typeof row.identity !== 'string' || !row.fields || typeof row.fields !== 'object')) || report.services.some(s => !s || typeof s.id !== 'string')) return unavailable('Invalid management collector snapshot.');
+    return report;
+  } catch (e) {
+    return unavailable(e.code === 'ENOENT' ? 'Enable the isolated status collector with deploy/enable-status-monitoring.sh.' : 'Cannot read management collector snapshot. Check its service and permissions.');
+  }
 }
 
 export async function collect(settings, runner = run, filesystem = { readFile, mkdtemp, rm }) {
@@ -140,14 +173,15 @@ export async function collect(settings, runner = run, filesystem = { readFile, m
     const results = await Promise.all(units.map(unit => runner('systemctl', ['--system', 'show', '--no-pager', '--property=Id,Description,LoadState,ActiveState,SubState,MainPID', '--', unit])));
     return { stdout: results.map(r => r.stdout.trim()).filter(Boolean).join('\n\n'), error: results.map(r => r.error).filter(Boolean).at(0) || '', ok: results.every(r => r.ok) };
   };
+  const status = settings.statusSnapshot ? await loadManagementStatus(settings.statusSnapshot, filesystem) : null;
   const [ptpResult, trackingResult, sourcesResult, servicesResult, hwResult, phcResult, processResult] = await Promise.all([
-    pmc(), runner('chronyc', ['-h', '127.0.0.1', '-n', 'tracking']), runner('chronyc', ['-h', '127.0.0.1', '-n', 'sources']),
-    getServices(),
+    status ? { error: status.ptpError } : pmc(), runner('chronyc', ['-h', '127.0.0.1', '-n', 'tracking']), runner('chronyc', ['-h', '127.0.0.1', '-n', 'sources']),
+    status ? { ok: status.servicesOk, error: status.servicesError } : getServices(),
     safeInterface(interfaceName) ? runner('ethtool', ['-T', interfaceName]) : Promise.resolve({ ok: false, stdout: '', error: 'Network interface not configured.' }),
     settings.collectPhcLog ? runner('journalctl', ['--since=-5min', '--no-pager', '--output=short-iso', '--lines=200', '_COMM=phc2sys']) : Promise.resolve({ ok: false, stdout: '', error: 'Optional PHC journal monitoring is disabled.' }),
     runner('ps', ['-eo', 'pid=,comm='])
   ]);
-  const ptp = parsePmc(ptpResult.stdout);
+  const ptp = status ? status.ptp : parsePmc(ptpResult.stdout);
   const ds = ptp.DEFAULT_DATA_SET?.[0]?.fields ?? {};
   const tp = ptp.TIME_PROPERTIES_DATA_SET?.[0]?.fields ?? {};
   const ports = (ptp.PORT_DATA_SET ?? []).map(p => { const identity = p.fields.portIdentity || p.identity; const prop = ptp.PORT_PROPERTIES_NP?.find(x => (x.fields.portIdentity || x.identity) === identity)?.fields; return { identity, state: p.fields.portState ?? null, interface: prop?.interface ?? null, delayMechanism: p.fields.delayMechanism ?? null, logSyncInterval: p.fields.logSyncInterval ?? null, timestamping: prop?.timestamping ?? null }; });
@@ -157,7 +191,7 @@ export async function collect(settings, runner = run, filesystem = { readFile, m
   const state = visiblePorts.some(x => ['MASTER','SERVER'].includes(x.state?.toUpperCase())) ? 'MASTER' : visiblePorts.length ? visiblePorts.map(x => x.state || 'UNKNOWN').join(', ') : 'UNKNOWN';
   const ntp = parseTracking(trackingResult.stdout);
   const sources = parseSources(sourcesResult.stdout);
-  const services = [...new Map(parseServices(servicesResult.stdout).map(s => [s.id, s])).values()];
+  const services = status ? status.services : [...new Map(parseServices(servicesResult.stdout).map(s => [s.id, s])).values()];
   const processes = parseClockProcesses(processResult.stdout);
   let hardware = parseHardware(hwResult.stdout);
   let link = null;
@@ -170,7 +204,7 @@ export async function collect(settings, runner = run, filesystem = { readFile, m
     catch (e) { if (['EACCES','EPERM'].includes(e.code)) phcNote = 'PHC snapshot exists but is not accessible to the dashboard. Run the PHC monitoring setup again or check directory permissions.'; else if (e instanceof SyntaxError) phcNote = 'PHC snapshot contains invalid JSON.'; else if (e.code !== 'ENOENT') phcNote = `PHC snapshot read failed (${e.code || 'unknown error'}).`; }
   }
   if (!phc && settings.collectPhcLog) { phc = selectPhcSample(parsePhcSamples(phcResult.stdout), interfaceName); phcNote = phc ? 'Recent phc2sys measurement from journal.' : phcResult.error || 'No recent unambiguous phc2sys measurement.'; }
-  issue('PTP management', Object.keys(ds).length && visiblePorts.length ? 'ok' : 'unavailable', Object.keys(ds).length && visiblePorts.length ? 'Read-only management replies received.' : ptpResult.error || 'No valid PTP dataset returned. Check the read-only socket and AppArmor rules for the PMC reply socket.');
+  issue('PTP management', Object.keys(ds).length && visiblePorts.length ? 'ok' : 'unavailable', Object.keys(ds).length && visiblePorts.length ? 'Read-only management replies received.' : ptpResult.error || 'No valid PTP dataset returned. Check the read-only socket and collector service.');
   issue('NTP tracking', trackingResult.ok && ntp.available ? 'ok' : 'unavailable', trackingResult.ok && ntp.available ? 'Chrony tracking received.' : trackingResult.error || 'No tracking data.');
   issue('NTP sources', sourcesResult.ok ? 'ok' : 'unavailable', sourcesResult.ok ? 'Chrony source report received.' : sourcesResult.error);
   issue('Services', services.length ? (servicesResult.ok ? 'ok' : 'partial') : 'unavailable', services.length ? 'Service state replies received; missing units may be unavailable.' : servicesResult.error || 'No service information.');

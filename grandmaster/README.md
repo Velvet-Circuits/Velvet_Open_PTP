@@ -1,4 +1,4 @@
-# Velvet Open PTP Grandmaster — v0.1.3 preview
+# Velvet Open PTP Grandmaster — v0.1.4 preview
 
 A read-only web dashboard for an existing LinuxPTP Grandmaster and Chrony reference. It runs as a separate, unprivileged service. This release neither provisions the PTP engine nor changes the clock, the network interface, PTP/NTP configuration or PTP service state.
 
@@ -16,9 +16,10 @@ sudo apt install nodejs git
 git clone https://github.com/Velvet-Circuits/Velvet_Open_PTP.git
 cd Velvet_Open_PTP/grandmaster
 sudo bash deploy/install.sh
+sudo bash deploy/enable-status-monitoring.sh
 ```
 
-The installer installs and starts only the `velvet-open-ptp.service` dashboard; it preserves existing dashboard configuration on reinstall and **does not restart or modify the PTP engine or Chrony**. It does not install or replace their packages. Verify the prerequisites manually.
+The installer installs and starts only the `velvet-open-ptp.service` dashboard; it preserves existing dashboard configuration on reinstall. The separate opt-in status helper enables live PTP and systemd monitoring; see below for its permission model. Neither script restarts or modifies the PTP engine or Chrony. They do not install or replace their packages. Verify the prerequisites manually.
 
 By default the UI listens on localhost, port **8788**. For a remote workstation, use an SSH tunnel (recommended for the preview):
 
@@ -55,13 +56,15 @@ This explicitly enables a separate, network-isolated systemd timer and collector
 
 Both individual servo offset samples and `phc2sys -u` summary statistics are supported. The latter display RMS offset, maximum absolute offset and frequency correction (ppb), with reading-delay statistics. RMS and maximum are nonnegative measures, not signed offsets. A sample older than 60 seconds is considered unavailable. If several clocks are reported, the monitored interface is preferred and ambiguous samples are not shown.
 
-The read-only socket may be blocked by local file permissions or AppArmor. On Ubuntu 26.04, if the kernel log reports `profile="ptp4l" operation="sendmsg"` denied on `/run/velvet-open-ptp/p-*/c`, run the explicitly opt-in helper from the repository:
+### Enable live PTP and systemd status
 
 ```bash
-sudo bash deploy/allow-ptp-apparmor.sh
+sudo bash deploy/enable-status-monitoring.sh
 ```
 
-The helper only adds permission to reply to the dashboard's narrowly scoped private client socket, preserves existing local rules and reloads the ptp4l AppArmor profile without restarting the Grandmaster. It refuses to modify an unexpected profile layout. Never disable AppArmor or expose the writable PTP management socket to the UI.
+This explicitly enables a separate one-shot collector every ten seconds. It runs with root UID (needed for the standard PMC reply socket and systemd access on the reference host), an empty capability bounding set, and `NoNewPrivileges=yes`. It has no web listener, executes only fixed read-only PMC GETs and systemd `show` queries, and atomically publishes parsed status under `/run/velvet-open-ptp-status/`. The web UI remains an unprivileged dynamic user and never initiates PMC or systemd queries when using this snapshot. Data older than 60 seconds is unavailable; a missing snapshot is reported rather than silently falling back to blocked queries. This avoids custom AppArmor socket rules; the legacy AppArmor helper is not needed for this collector. Neither the PTP engine nor Chrony is restarted or reconfigured. Never disable AppArmor or expose the writable PTP management socket to the UI.
+
+Check collector operation with `systemctl status velvet-open-ptp-status.timer` and `journalctl -u velvet-open-ptp-status.service -n 30 --no-pager`.
 
 The services section also detects clock process names and PIDs as a fallback if D-Bus service queries fail. A detected process is not proof of systemd service health or synchronization.
 

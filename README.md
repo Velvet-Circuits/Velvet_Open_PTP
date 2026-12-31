@@ -8,7 +8,7 @@ A free, open-source PTP management and monitoring project by Velvet Circuits, de
 
 | Component | Status |
 | --- | --- |
-| [Grandmaster for Linux](grandmaster/) | v0.1.3 development preview — read-only monitoring |
+| [Grandmaster for Linux](grandmaster/) | v0.1.4 development preview — read-only monitoring |
 | PTP client for Windows | In development; not yet published here |
 | Network monitoring tools | Planned |
 
