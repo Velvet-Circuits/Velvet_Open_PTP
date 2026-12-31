@@ -6,11 +6,12 @@ cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
 source ./runtime.sh
 die() { echo "ERROR: $*" >&2; exit 1; }
 if [[ "${1:-}" == --help && $# == 1 ]]; then
-  echo 'Usage: bash install.sh  (as a normal user; sudo is used only for APT and protective unit masks)'
-  echo 'Installs missing dependencies, validates the runtime, runs tests. Does not start PTP or the dashboard.'
+  echo 'Usage: bash install.sh [--managed]  (as a normal user)'
+  echo 'Installs dependencies and runs tests. --managed additionally installs the local management and dashboard services, but never activates clock discipline.'
   exit 0
 fi
-[[ $# == 0 ]] || die 'Unknown argument. Use --help.'
+managed=0
+if [[ "${1:-}" == --managed && $# == 1 ]]; then managed=1; elif [[ $# != 0 ]]; then die 'Unknown argument. Use --help.'; fi
 (( EUID != 0 )) || die 'Run as your regular Ubuntu user (not sudo); the installer will request sudo when needed.'
 [[ -r /etc/os-release ]] || die 'Cannot identify operating system.'
 source /etc/os-release
@@ -31,7 +32,7 @@ command -v systemctl >/dev/null || die 'systemd is required.'
 [[ "$(cat /proc/1/comm)" == systemd ]] || die 'Run on a booted Ubuntu system with systemd (not a container without systemd).'
 installed() { [[ "$(dpkg-query -W -f='${db:Status-Status}' "$1" 2>/dev/null || true)" == installed ]]; }
 packages=()
-for package in ethtool ca-certificates curl xz-utils procps; do
+for package in ethtool ca-certificates curl xz-utils procps python3 iproute2; do
   installed "$package" || packages+=("$package")
 done
 new_ptp=0
@@ -121,6 +122,11 @@ fi
 printf 'Node.js: %s (%s)\n' "$("$node" --version)" "$node"
 "$node" --test
 bash test/install-runtime.test.sh
+python3 -B test/test_managed.py
+if (( managed )); then
+  sudo bash deploy/install-management.sh "$(id -un)" "$(readlink -f -- "$node")"
+  exit 0
+fi
 echo
 echo 'Installation complete. Start the dashboard as this user:'
 echo '  bash run.sh'

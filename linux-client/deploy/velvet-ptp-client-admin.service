@@ -1,0 +1,13 @@
+[Unit]
+Description=Velvet Linux Client restricted local administration broker
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 -I /opt/velvet-open-ptp/linux-client/managed.py broker
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ReadWritePaths=/etc/velvet-ptp-client /etc/systemd/system
+RestrictAddressFamilies=AF_UNIX
+UMask=0077

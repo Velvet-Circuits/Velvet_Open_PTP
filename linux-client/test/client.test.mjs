@@ -44,7 +44,7 @@ test('timestamping and stale system servo parsing',()=>{
 });
 test('local dashboard and validation API using synthetic fixture', async()=>{
  const snapshot={timestamp:new Date().toISOString(),ptp:summarize(parsePmc(pmc)),systemServo:null,services:[],errors:[],status:'PHC tracking — system unverified'};
- const server=createServer({collectFn:async()=>snapshot,discoverFn:async()=>[],pollMs:50000});
+ const server=createServer({collectFn:async()=>snapshot,discoverFn:async()=>[],managedProfileFn:async()=>null,pollMs:50000,adminAvailableFn:async()=>true,adminFn:async(token,action,data)=>({code:200,data:{action,data}})});
  server.listen(0,'127.0.0.1');await once(server,'listening');const addr='http://127.0.0.1:'+server.address().port;
  try{
   const page=await fetch(addr);assert.equal(page.status,200);assert.match(await page.text(),/Linux Client/);
@@ -54,5 +54,10 @@ test('local dashboard and validation API using synthetic fixture', async()=>{
   assert.equal((await post(profile)).status,200);assert.equal((await post({...profile,domain:-1})).status,400);
   assert.equal((await fetch(addr+'/api/profile/preview',{method:'POST',headers:{origin:'https://example.com','content-type':'application/json'},body:JSON.stringify(profile)})).status,403);
   assert.equal((await fetch(addr+'/api/start',{method:'POST'})).status,405);
+  const admin=(action,body,token='a'.repeat(64),origin=addr)=>fetch(addr+'/api/admin/'+action,{method:'POST',headers:{origin,'content-type':'application/json',authorization:'Bearer '+token},body:JSON.stringify(body)});
+  assert.equal((await admin('status',{},'invalid')).status,401);
+  assert.equal((await admin('status',{},'a'.repeat(64),'https://example.com')).status,403);
+  assert.equal((await admin('arbitrary',{})).status,405);
+  assert.deepEqual(await (await admin('service',{action:'start'})).json(),{action:'service',data:{action:'start'}});
  }finally{server.close();server.closeAllConnections();await once(server,'close');}
 });

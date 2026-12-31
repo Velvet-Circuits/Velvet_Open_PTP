@@ -1,13 +1,38 @@
-# Velvet Open PTP Linux Client — v0.1.0 development preview
+# Velvet Open PTP Linux Client — v0.2.0 managed development preview
 
 MIT-licensed client dashboard and configuration generator for LinuxPTP. Target: Ubuntu 24.04 and 26.04, initially a single-interface ordinary clock. LinuxPTP and ethtool are separate system dependencies; they are not redistributed. The client can work independently of the Grandmaster and Windows component.
+
+## Managed installation and configuration (recommended on an isolated test client)
+
+Stop any previously launched foreground dashboard with Ctrl+C. From the updated client directory, as your normal Ubuntu user:
+
+```bash
+bash install.sh --managed
+```
+
+The installer installs the dependencies, runs tests, and installs the root-owned management backend, a password-token-protected Unix socket and the dashboard as a system service running as the installing non-root user. The dashboard and socket start immediately and on boot; the clock engine is **not** started or enabled by the installer. Existing clock services are not disabled or replaced. Installation refuses an already running Velvet clock engine or another process occupying port 8790.
+
+Open http://127.0.0.1:8790 (or use an SSH tunnel). Obtain the administration token locally:
+
+```bash
+sudo cat /etc/velvet-ptp-client/admin-token
+```
+
+Do not share this token. Enter it in **Managed client → Administration token**, then select **Unlock management**. Set the NIC, PTP domain, timestamping, transport and intervals in Client configuration. Domain 10, UDPv4, E2E and log intervals 1/0/0 are the starting Velvet GM settings. Set the expected TAI−UTC offset (37 seconds only if independently confirmed for your GM). Select system-clock synchronization explicitly if required; otherwise hardware mode adjusts only the selected dedicated NIC PHC, and software mode remains free-running.
+
+1. **Apply configuration** saves and validates the profile in a root-owned JSON file. It requires the clock engine stopped and boot startup disabled.
+2. **Start** activates the dedicated client service. The supervisor checks NIC capabilities and refuses existing PTP processes; system-clock synchronization also refuses known active NTP/time services. No existing time service is automatically stopped or disabled.
+3. Check the port state, Grandmaster/time properties, offset and engine journal. Hardware system synchronization starts phc2sys only after repeated observations of a client port with valid expected UTC offset and no leap flags. It is stopped on the next failed verification or changed Grandmaster. Software system synchronization first observes the GM in free-running mode, then restarts ptp4l for slew-only discipline with a bounded acquisition window. It stops if the verified GM is lost or changes after acquisition. These polling-based safeguards are not instantaneous and do not certify safe operation in production.
+4. **Enable boot startup** only after successful independent validation. System-clock profiles also refuse boot activation if known NTP clock services remain enabled at boot. **Stop**, **Restart** and **Disable boot startup** are available independently. Stop does not disable boot startup or restore a previous clock value.
+
+The application still supports read-only monitoring without management. Root management is restricted to fixed profile and systemd operations over a local Unix socket; the dashboard never runs as root. No firewall ports are opened. AppArmor restrictions vary across Ubuntu releases: if management telemetry or phc2sys fails, check the engine journal and kernel denial messages; do not disable AppArmor or grant broad permissions. The managed software and hardware clock behavior, socket permissions, AppArmor interoperability and boot sequence require actual Ubuntu validation.
 
 ## What this preview does
 
 - Local web UI with actual, read-only PMC telemetry, client port state, Grandmaster identity, path delay and clock offset.
 - Separate PHC-to-Grandmaster estimate and recent UTC-adjusted CLOCK_REALTIME servo sample for hardware timestamping. Software mode reports the PTP engine's system-clock estimate directly.
 - Interface discovery and reported hardware/software timestamp capabilities.
-- Configurable client-only profile, validated and downloadable from the UI; no web endpoint can activate or modify clock services.
+- Configurable client-only profile, validated and downloadable from the UI, plus authenticated managed application, start/stop/restart and opt-in boot startup.
 - Rolling history (up to 720 polls in memory), graph, PTP RMS / maximum magnitude over the displayed window, CSV export and diagnostics.
 - The 10 microsecond status is a threshold on reported offsets, not a measured absolute accuracy or certification. In hardware mode the sum of absolute reported PTP and system servo offsets is used as a conservative indicator, not a simultaneous calibrated measurement.
 
@@ -94,6 +119,6 @@ Stopping does not restore a previous clock value or time service. Restore the or
 
 ## Limits and next milestone
 
-This is a development preview. It has parser, API and runtime-selection tests, not yet real Ubuntu hardware or APT installation validation. No automatic migration, privilege broker, one-click service activation, persistent history, authenticated remote management, automatic failover, leap-event protection or Debian package yet. An exported profile requires administrator review and manual activation. Before enabling permanent system clock discipline, add a restricted privileged supervisor, conflict checks, verified UTC/leap handling, service lifecycle, and tests for lost Sync/Announce, restart, timestamp modes, and absolute accuracy. The specific setting combinations do not assert AES67/SMPTE/gPTP compliance.
+This is a development preview. It has parser, API, runtime-selection and privileged-profile/control unit tests. Real Ubuntu hardware, APT installation, AppArmor, systemd activation and reboot validation remain required. No automatic migration of existing clock services, persistent history, Internet-facing management, standards-certified failover/leap handling or Debian package yet. Before using permanent system clock discipline, independently validate lost Sync/Announce, restart, both timestamp modes, UTC properties and absolute accuracy. The specific setting combinations do not assert AES67/SMPTE/gPTP compliance.
 
 See the LinuxPTP manuals: https://www.linuxptp.org/documentation/ptp4l/ , https://www.linuxptp.org/documentation/pmc/ and https://www.linuxptp.org/documentation/phc2sys/ .
