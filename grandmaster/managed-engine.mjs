@@ -8,7 +8,7 @@ import {MANAGED_CONFIG,parseManaged,validateManaged,phcArgs,ptpArgs} from './man
 
 const RUN_ENV={...process.env,LANG:'C',LC_ALL:'C'};
 const LEAP_REVIEW='/var/lib/velvet-ptp-grandmaster/leap-review.json';
-const run=(file,args,timeout,signal)=>new Promise(resolve=>execFile(file,args,{timeout,signal,encoding:'utf8',maxBuffer:128*1024,env:RUN_ENV},(error,stdout)=>resolve({ok:!error,stdout:stdout||''})));
+const run=(file,args,timeout,signal)=>new Promise(resolve=>execFile(file,args,{timeout,signal,encoding:'utf8',maxBuffer:128*1024,env:RUN_ENV},(error,stdout,stderr)=>resolve({ok:!error,stdout:stdout||'',stderr:stderr||'',errorCode:error?.code})));
 const abortPromise=signal=>new Promise((_,reject)=>{if(signal.aborted)reject(Error('Engine stopping.'));else signal.addEventListener('abort',()=>reject(Error('Engine stopping.')),{once:true});});
 const childFailure=child=>child.finished.then(detail=>{throw Error(`${child.name} exited (${detail}).`);});
 
@@ -75,8 +75,32 @@ export const grandmasterSettingsCommand=v=>`SET GRANDMASTER_SETTINGS_NP clockCla
 // Only privileged verification paths use this fixed list of GET commands.
 // LinuxPTP does not answer PORT_PROPERTIES_NP on its read-only UDS.
 export const managedVerificationArgs=v=>['-u','-b','0','-d',String(validateManaged(v).domain),'-s','/var/run/ptp4l','GET DEFAULT_DATA_SET','GET PORT_DATA_SET','GET PORT_PROPERTIES_NP','GET TIME_PROPERTIES_DATA_SET'];
+// Since chrony 4.8, a distro may configure chronyc to drop root automatically.
+// Fixed local monitoring commands do not need CAP_SETUID/CAP_SETGID or the
+// privileged chronyd Unix socket. Older versions do not recognize -u.
+export function chronyMonitorArgs(version,action){
+  const m=String(version).match(/\bversion\s+(\d+)\.(\d+)/i);
+  if(!m)throw Error('Could not determine chronyc version.');
+  const modern=Number(m[1])>4||(Number(m[1])===4&&Number(m[2])>=8);
+  const monitoring=action==='tracking'?['tracking']:action==='waitsync'?['waitsync','30','0.001','0','2']:null;
+  if(!monitoring)throw Error('Unsupported Chrony monitoring action.');
+  return [...(modern?['-u','root']:[]),'-h','127.0.0.1','-n',...monitoring];
+}
+const commandProblem=r=>String(r.stderr||r.stdout||r.errorCode||'no response').trim().replace(/\s+/g,' ').slice(0,240);
+export function createChronyMonitor(command=run){
+  let version=null;
+  async function query(action,signal){
+    if(!version){const r=await command('/usr/bin/chronyc',['-v'],5000,signal);if(!r.ok)throw Error(`chronyc version check failed: ${commandProblem(r)}`);version=r.stdout;}
+    return command('/usr/bin/chronyc',chronyMonitorArgs(version,action),action==='waitsync'?65000:5000,signal);
+  }
+  return {query,async readiness(signal){
+    const sync=await query('waitsync',signal),tracking=await query('tracking',signal),leap=tracking.ok?parseTracking(tracking.stdout).leap:null;
+    const problem=!tracking.ok?`chronyc tracking failed: ${commandProblem(tracking)}`:leap!=='Normal'?`Chrony leap status: ${leap??'unavailable'}.`:!sync.ok?`chronyc waitsync failed: ${commandProblem(sync)}`:null;
+    return {problem,leap};
+  }};
+}
 export function linuxDeps(){
-  let activeInterface=null,activeOffset=null;
+  let activeInterface=null,activeOffset=null;const chrony=createChronyMonitor();
   async function checkLeapReview(){try{await lstat(LEAP_REVIEW);throw Error('A previous leap event requires manual TAI–UTC review before PTP can start.');}catch(e){if(e.code!=='ENOENT')throw e;}}
   async function inhibitLeap(leap){try{await writeFile(LEAP_REVIEW,JSON.stringify({detectedAt:new Date().toISOString(),leap,previousUtcOffset:activeOffset})+'\n',{mode:0o600,flag:'wx'});}catch(e){if(e.code!=='EEXIST')throw e;}throw Error('Leap event pending; PTP stopped until manual TAI–UTC review.');}
   return {
@@ -87,11 +111,9 @@ export function linuxDeps(){
       const link=(await readFile(`/sys/class/net/${v.interface}/operstate`,'utf8')).trim();
       const r=await run('/usr/sbin/ethtool',['-T',v.interface],5000,signal),h=parseHardware(r.stdout);
       if(link!=='up'||!r.ok||!h.txHardware||!h.rxHardware||!h.rawHardware||!h.phcDevice)throw Error('Selected interface must be up, with hardware TX/RX timestamping and a PHC.');
-      const sync=await run('/usr/bin/chronyc',['waitsync','30','0.001','0','2'],65000,signal);
-      const tracking=await run('/usr/bin/chronyc',['-n','tracking'],5000,signal);
-      const leap=parseTracking(tracking.stdout).leap;
-      if(tracking.ok&&['Insert second','Delete second'].includes(leap))await inhibitLeap(leap);
-      if(!sync.ok||!tracking.ok||leap!=='Normal')throw Error('Chrony is not ready. PTP transmission has not started.');
+      const {problem,leap}=await chrony.readiness(signal);
+      if(['Insert second','Delete second'].includes(leap))await inhibitLeap(leap);
+      if(problem)throw Error(`Chrony is not ready. PTP transmission has not started. ${problem}`);
     },
     startPhc(v){return spawnClock('phc2sys','/usr/sbin/phc2sys',[...phcArgs(v),'-q']);},
     async waitPhc(phc,signal){for(let i=0;i<38;i++){if(phc.age<15000&&phcStartupReady(phc.sample,activeInterface))return;await delay(1000,undefined,{signal});}throw Error('PHC did not reach initial readiness. PTP transmission has not started.');},
@@ -108,12 +130,17 @@ export function linuxDeps(){
       await delay(1000,undefined,{signal});
     }throw Error(`Managed PTP port or advertised time properties failed live validation. ${problem}`);},
     async notifyReady(signal){const r=await run('/usr/bin/systemd-notify',['--ready','--status=PTP and PHC running'],5000,signal);if(!r.ok)throw Error('Could not notify systemd that the Grandmaster is ready.');},
-    async health(phc,signal){let unhealthyNtp=0,checks=0;while(!signal.aborted){await delay(5000,undefined,{signal});if(phc.age>35000||phc.sample?.clock!==activeInterface||rms(phc.sample)>1000000||max(phc.sample)>5000000)throw Error('PHC measurements stale or severely out of bounds; stopping PTP.');if(++checks%6===0){const r=await run('/usr/bin/chronyc',['-n','tracking'],5000,signal);const leap=parseTracking(r.stdout).leap;if(r.ok&&['Insert second','Delete second'].includes(leap))await inhibitLeap(leap);unhealthyNtp=r.ok&&leap==='Normal'?0:unhealthyNtp+1;if(unhealthyNtp>=3)throw Error('NTP reference no longer synchronized; stopping PTP.');}}}
+    async health(phc,signal){let unhealthyNtp=0,checks=0;while(!signal.aborted){await delay(5000,undefined,{signal});if(phc.age>35000||phc.sample?.clock!==activeInterface||rms(phc.sample)>1000000||max(phc.sample)>5000000)throw Error('PHC measurements stale or severely out of bounds; stopping PTP.');if(++checks%6===0){const r=await chrony.query('tracking',signal);const leap=parseTracking(r.stdout).leap;if(r.ok&&['Insert second','Delete second'].includes(leap))await inhibitLeap(leap);unhealthyNtp=r.ok&&leap==='Normal'?0:unhealthyNtp+1;if(unhealthyNtp>=3)throw Error(`NTP reference no longer synchronized; stopping PTP. ${r.ok?`Chrony leap status: ${leap??'unavailable'}.`:commandProblem(r)}`);}}}
   };
 }
 if(process.argv[1]&&fileURLToPath(import.meta.url)===process.argv[1]){
+  if(process.argv.length===3&&process.argv[2]==='--check-chrony'){
+    try{const {problem}=await createChronyMonitor().readiness();if(problem)throw Error(problem);console.log('Chrony ready: synchronized, normal leap status, remaining correction within 1 ms.');}catch(e){console.error(`Chrony preflight failed: ${e.message}`);process.exitCode=1;}
+  }else if(process.argv.length!==2){console.error('Unsupported managed-engine arguments.');process.exitCode=1;}
+  else{
   const s=await lstat(MANAGED_CONFIG);if(!s.isFile()||s.uid!==0||s.gid!==0||(s.mode&0o022)||s.size>65536)throw Error('Managed profile must be a root-owned regular file.');
   const config=parseManaged(await readFile(MANAGED_CONFIG,'utf8'));
   const controller=new AbortController();for(const sig of ['SIGINT','SIGTERM'])process.on(sig,()=>controller.abort());
   try{await superviseManaged(config,linuxDeps(),controller.signal);}catch(e){console.error(`Managed Grandmaster stopped: ${e.message}`);process.exitCode=1;}
+  }
 }

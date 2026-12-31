@@ -14,11 +14,11 @@ root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 plan="$root/deploy/migration-plan.mjs"
 export LC_ALL=C SYSTEMD_PAGER=cat SYSTEMD_COLORS=0
 fail(){ echo "ERROR: $*" >&2; exit 1; }
-usage(){ echo 'Usage: sudo bash deploy/migrate-adopted-grandmaster.sh --prepare | --cutover --confirm-interruption | --rollback --confirm-interruption'; }
+usage(){ echo 'Usage: sudo bash deploy/migrate-adopted-grandmaster.sh --prepare | --cutover --confirm-interruption | --retry --confirm-interruption | --rollback --confirm-interruption'; }
 [[ "$EUID" -eq 0 ]] || fail 'Run via sudo.'
 action=${1:-}; case "$action" in
   --prepare) [[ $# -eq 1 ]] || fail 'Unexpected arguments.';;
-  --cutover|--rollback) [[ $# -eq 2 && "$2" == --confirm-interruption ]] || fail 'Explicit interruption confirmation required.';;
+  --cutover|--retry|--rollback) [[ $# -eq 2 && "$2" == --confirm-interruption ]] || fail 'Explicit interruption confirmation required.';;
   --help|-h) usage; exit 0;; *) usage; exit 1;;
 esac
 exec 9>/run/velvet-open-ptp-migration.lock
@@ -52,6 +52,19 @@ unchanged_original(){
   cmp -s "$config" "$state/adopted.conf" && cmp -s "$units/$old" "$state/ptp-grandmaster.service" && cmp -s "$units/$oldphc" "$state/ptp-grandmaster-phc.service" && cmp -s "$init" "$state/ptp-grandmaster-init.sh"
 }
 ensure_new_absent(){ for f in "$newconfig" "$units/$new"; do [[ ! -e "$f" && ! -L "$f" ]] || fail "Managed target already exists: $f"; done; if active "$new" || systemctl is-enabled --quiet "$new" 2>/dev/null; then fail 'Managed clock is already active or enabled.'; fi; }
+verify_retry_targets(){
+  # Never overwrite artifacts from an earlier attempt or a manually edited clock.
+  rootfile "$newconfig" && rootfile "$units/$new" || fail 'Managed targets from the previous attempt are missing or unsafe.'
+  cmp -s "$newconfig" "$state/managed.conf" && cmp -s "$units/$new" "$root/deploy/$new" || fail 'Managed targets changed after rollback; manual review required.'
+  [[ "$(systemctl show "$new" -p FragmentPath --value)" == "$units/$new" && -z "$(systemctl show "$new" -p DropInPaths --value)" ]] || fail 'Unexpected managed unit or drop-in.'
+  [[ "$(systemctl is-enabled "$new")" == disabled ]] && ! active "$new" || fail 'Managed service must be disabled and stopped before retry.'
+}
+check_chrony_runtime(){
+  echo 'Checking Chrony from the managed service capability boundary before interrupting PTP.'
+  systemd-run --wait --pipe --collect --property=NoNewPrivileges=yes \
+    --property='CapabilityBoundingSet=CAP_SYS_TIME CAP_NET_ADMIN CAP_NET_RAW CAP_NET_BIND_SERVICE CAP_SYS_NICE' \
+    /usr/bin/node /opt/velvet-open-ptp/grandmaster/managed-engine.mjs --check-chrony || fail 'Chrony runtime preflight failed. Original PTP services are still running.'
+}
 atomic_dashboard(){ local source=$1 tmp; tmp=$(mktemp /etc/velvet-open-ptp/.migration-env.XXXXXX) || return 1; if ! install -m "$(stat -c '%a' "$state/dashboard.env")" "$source" "$tmp" || ! mv -f -- "$tmp" "$envfile"; then rm -f -- "$tmp"; return 1; fi; }
 pause_admin(){ if active velvet-open-ptp-admin.socket; then systemctl stop velvet-open-ptp-admin.socket || return 1; fi; if active velvet-open-ptp-admin.service; then systemctl stop velvet-open-ptp-admin.service || return 1; fi; }
 refresh_dashboard(){ systemctl restart velvet-open-ptp.service || return 1; if [[ "$(cat "$state/admin-socket-active")" == yes ]]; then systemctl start velvet-open-ptp-admin.socket || return 1; fi; systemctl start velvet-open-ptp-status.service || return 1; }
@@ -106,22 +119,31 @@ if [[ "$action" == --rollback ]]; then
   if ! restore_original; then phase rollback-failed; fail "Rollback incomplete. Backups: $state; inspect the services before starting any other PTP engine."; fi
   exit 0
 fi
-[[ "$(cat "$state/phase")" == prepared ]] || fail 'Run the preparation first, or inspect previous migration state.'
-verify_adopted_units; ensure_new_absent
+if [[ "$action" == --retry ]]; then
+  [[ "$(cat "$state/phase")" == rolled-back ]] || fail 'Retry requires a successfully restored adopted installation.'
+  verify_adopted_units; verify_retry_targets
+else
+  [[ "$(cat "$state/phase")" == prepared ]] || fail 'Run the preparation first, or inspect previous migration state.'
+  verify_adopted_units; ensure_new_absent
+fi
 unchanged_original && cmp -s "$envfile" "$state/dashboard.env" || fail 'Adopted configuration changed after preparation.'
 query "$state/pre-cutover-pmc.txt"; /usr/bin/node "$plan" verify-adopted "$state" "$state/pre-cutover-pmc.txt"
+check_chrony_runtime
 phase switching
 trap 'rc=$?; trap - EXIT INT TERM HUP; if [[ "$rc" -ne 0 ]]; then if ! restore_original; then phase rollback-failed; echo "Automatic rollback incomplete. Inspect $state and run --rollback --confirm-interruption only after review." >&2; fi; fi; exit "$rc"' EXIT
 trap 'exit 130' INT; trap 'exit 143' TERM HUP
 pause_admin
 unchanged_original && cmp -s "$envfile" "$state/dashboard.env" || fail 'Configuration changed while quiescing administration.'
+if [[ "$action" == --retry ]]; then verify_retry_targets; else ensure_new_absent; fi
 echo 'Maintenance cutover: stopping adopted PTP and PHC services.'
 systemctl stop "$old"
 systemctl stop "$oldphc"
 if pgrep -x ptp4l >/dev/null || pgrep -x phc2sys >/dev/null; then fail 'Clock processes remain; refusing to start managed engine.'; fi
 systemctl disable "$old" "$oldphc"
-install -m 0644 "$state/managed.conf" "$newconfig"
-install -m 0644 "$root/deploy/$new" "$units/$new"
+if [[ "$action" != --retry ]]; then
+  install -m 0644 "$state/managed.conf" "$newconfig"
+  install -m 0644 "$root/deploy/$new" "$units/$new"
+fi
 systemctl daemon-reload
 echo 'Starting the managed engine; PHC readiness is checked before PTP transmission.'
 systemctl start "$new"

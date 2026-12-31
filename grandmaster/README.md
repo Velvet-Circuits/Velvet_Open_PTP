@@ -1,4 +1,4 @@
-# Velvet Open PTP Grandmaster — v0.3.3 preview
+# Velvet Open PTP Grandmaster — v0.3.4 preview
 
 A web dashboard and optional managed LinuxPTP Grandmaster with a Chrony reference. Monitoring runs as a separate, unprivileged service. There are two installation modes:
 
@@ -60,7 +60,7 @@ After successful independent client/clock validation, enable startup at boot wit
 ### Managed clock lifecycle and limits
 
 - One systemd unit supervises both `phc2sys` and `ptp4l`. It checks that no other LinuxPTP process is active and that the selected NIC is up with hardware TX/RX timestamping and a PHC.
-- Chrony must report synchronization (remaining correction at most 1 ms) and normal leap status before the PHC servo is started. `phc2sys` runs in the **system clock → NIC PHC** direction with the configured explicit TAI−UTC offset. Before allowing `ptp4l` to start, it requires a recent PHC sample with RMS ≤10,000 ns and maximum ≤50,000 ns. These are startup sanity limits, not guarantees of end-to-end accuracy.
+- Chrony must report synchronization (remaining correction at most 1 ms) and normal leap status before the PHC servo is started. The managed supervisor checks the local Chrony monitoring endpoint at `127.0.0.1` (default UDP command port 323). With Chrony 4.8 or newer it explicitly requests `chronyc -u root` for the fixed local `waitsync` and `tracking` commands, because automatic privilege dropping would fail under its restricted capability set. No additional capabilities or remote Chrony command access are enabled. `phc2sys` runs in the **system clock → NIC PHC** direction with the configured explicit TAI−UTC offset. Before allowing `ptp4l` to start, it requires a recent PHC sample with RMS ≤10,000 ns and maximum ≤50,000 ns. These are startup sanity limits, not guarantees of end-to-end accuracy.
 - After detecting the expected MASTER port, the privileged managed supervisor sets the fixed conservative grandmaster time properties over the local writable PMC socket, then verifies them using a fixed set of GET commands on that socket, including `PORT_PROPERTIES_NP`. LinuxPTP rejects that particular GET on its read-only socket. Only the privileged supervisor and restricted root admin broker use this fixed verification list; the UI and periodic status collector retain their read-only path. Domain, port identity, priorities, interface, delay mechanism, intervals, clock quality, UTC offset validity, PTP timescale, leap flags, traceability and NTP time source must match. Brief initial announcements may precede final initialization, as with the original adopted initialization script. The dashboard cannot issue arbitrary PMC SET commands. The engine tells systemd it is ready only after these checks. It stops both children if either exits; persistent stale/severely out-of-bounds PHC samples or loss of NTP synchronization also stop the engine. A failed clock does not automatically restart; inspect its journal before restarting it.
 - The TAI−UTC offset must be explicitly maintained. On a reported pending leap event the engine records a persistent review marker at `/var/lib/velvet-ptp-grandmaster/leap-review.json` and refuses to start while that marker exists. After verifying the correct offset against a trusted reference and updating the profile while stopped, an administrator must deliberately remove only that marker, then start the clock again. Automatic leap-second handling is not implemented. Do not use the fixed-offset preview for unattended standards-certified timing.
 - A single interface, two-step hardware timestamping, server-only behavior, conservative clock class 248 and unknown advertised clock accuracy are used. UDPv4, UDPv6 and L2 transport and E2E/P2P mechanisms are configurable; these combinations are not claims of AES67, SMPTE ST 2059, gPTP or telecom profile compliance. Independent validation is necessary, including any network switches and clients. The NIC must not be used by another process that disciplines the same PHC.
@@ -82,7 +82,7 @@ Only during an explicitly approved maintenance window on an isolated or otherwis
 sudo bash deploy/migrate-adopted-grandmaster.sh --cutover --confirm-interruption
 ```
 
-The script revalidates the original installation, pauses administration, stops and disables the old clock units, starts the managed supervisor and verifies the live management datasets before switching the dashboard. No original unit or configuration is deleted. On cutover failure it attempts to stop the managed clock and restore the old services and dashboard configuration, refusing to start competing clocks. Independent client timing validation is still required. Recovery from a failed rollback or power loss requires administrator review; it is not guaranteed automatic recovery.
+The script revalidates the original installation and tests Chrony readiness in a transient systemd service with the managed engine capability boundary before interrupting PTP. Then it pauses administration, stops and disables the old clock units, starts the managed supervisor and verifies the live management datasets before switching the dashboard. No original unit or configuration is deleted. On cutover failure it attempts to stop the managed clock and restore the old services and dashboard configuration, refusing to start competing clocks. Independent client timing validation is still required. Recovery from a failed rollback or power loss requires administrator review; it is not guaranteed automatic recovery.
 
 To restore the adopted mode after cutover, during another maintenance window:
 
@@ -90,7 +90,13 @@ To restore the adopted mode after cutover, during another maintenance window:
 sudo bash deploy/migrate-adopted-grandmaster.sh --rollback --confirm-interruption
 ```
 
-The new managed unit and profile remain on disk but disabled after rollback for inspection. Preparation is deliberately one-time until the saved state has been reviewed. Do not remove backups or rerun blindly. Real Linux/systemd cutover and recovery testing is still required; preparation is the first validation step.
+The new managed unit and profile remain on disk but disabled after rollback for inspection. After a successful rollback (phase `rolled-back`), install the corrected software and, during another maintenance window, retry with:
+
+```bash
+sudo bash deploy/migrate-adopted-grandmaster.sh --retry --confirm-interruption
+```
+
+Retry revalidates the original services, files, live datasets and the retained managed artifacts against the saved profile and supplied service definition. It refuses to overwrite changed managed files or reuse an active/enabled managed clock. Original backups are retained. The same runtime Chrony preflight and rollback protection apply. Preparation is deliberately one-time until the saved state has been reviewed. Do not remove backups or rerun blindly. Real Linux/systemd startup and recovery still require hardware validation.
 
 ## Optional configuration and service control
 
