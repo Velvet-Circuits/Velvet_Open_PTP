@@ -9,13 +9,15 @@ A free, open-source PTP management and monitoring project by Velvet Circuits, de
 | Component | Status |
 | --- | --- |
 | [Grandmaster for Linux](grandmaster/) | v0.3.4 development preview - adopted or managed installation, monitoring and local configuration |
-| PTP client for Windows | In development; not yet published here |
+| [PTP client for Windows](windows-client/) | v0.1.0 development preview - native client, software timestamps, diagnostics and recovery |
 | Network monitoring tools | Planned |
 
 The Grandmaster dashboard works alongside an existing LinuxPTP and Chrony installation, or can provision a new managed LinuxPTP/Chrony test host. It does not replace or reimplement the PTP engine.
 
+The Windows client uses the upstream PTPSync/ptpd engine with consolidated Velvet fixes and a reproducible source build. Its default launcher is monitor-only; active clock adjustment is opt-in. The Windows and Linux components can run independently.
+
 ## License
 
-Original Velvet Open PTP source code is released under the MIT License (see `LICENSE`). LinuxPTP, Chrony and other separately installed system programs retain their own licenses. They are not bundled in this repository. See [third-party notices](THIRD_PARTY.md).
+Original Velvet Open PTP source code is released under the MIT License (see `LICENSE`). LinuxPTP, Chrony and other separately installed system programs retain their own licenses. They are not bundled in this repository. The Windows build fetches pinned upstream source and preserves its relevant licenses and notices. See [third-party notices](THIRD_PARTY.md).
 
-This project is not affiliated with or endorsed by the LinuxPTP or Chrony projects. Professional timing performance must be independently measured and validated against the required PTP profile.
+This project is not affiliated with or endorsed by the LinuxPTP, Chrony or PTPSync projects. Professional timing performance must be independently measured and validated against the required PTP profile.

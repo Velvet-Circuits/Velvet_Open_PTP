@@ -1,0 +1,1363 @@
+diff --git a/Source/Applications/ptpd/src/arith.c b/Source/Applications/ptpd/src/arith.c
+--- a/Source/Applications/ptpd/src/arith.c
++++ b/Source/Applications/ptpd/src/arith.c
+@@ -214,12 +214,12 @@
+ divTime(TimeInternal *r, int divisor)
+ {
+ 
+-	uint64_t nanoseconds;
++	int64_t nanoseconds;
+ 
+ 	if (divisor <= 0)
+ 		return;
+ 
+-	nanoseconds = ((uint64_t)r->seconds * 1000000000) + r->nanoseconds;
++	nanoseconds = ((int64_t)r->seconds * 1000000000) + r->nanoseconds;
+ 	nanoseconds /= divisor;
+ 
+ 	r->seconds = nanoseconds / 1000000000;
+diff --git a/Source/Applications/ptpd/src/dep/datatypes_dep.h b/Source/Applications/ptpd/src/dep/datatypes_dep.h
+--- a/Source/Applications/ptpd/src/dep/datatypes_dep.h
++++ b/Source/Applications/ptpd/src/dep/datatypes_dep.h
+@@ -61,11 +61,14 @@
+ * \brief Struct used to store network datas
+  */
+ typedef struct {
+-  Integer32 eventSock, generalSock, multicastAddr, peerMulticastAddr,unicastAddr;
+ #if defined(__WIN32__)
+-	HANDLE eventHEvent;
+-	HANDLE generalHEvent;
++  SOCKET eventSock, generalSock;
++  Boolean wsaStarted;
++  HANDLE eventHEvent, generalHEvent;
++#else
++  Integer32 eventSock, generalSock;
+ #endif
++  Integer32 multicastAddr, peerMulticastAddr, unicastAddr;
+ #if defined(TIMESTAMPING_PCAP)
+ 	pcap_t* eventPcap;
+ #endif
+diff --git a/Source/Applications/ptpd/src/dep/net.c b/Source/Applications/ptpd/src/dep/net.c
+--- a/Source/Applications/ptpd/src/dep/net.c
++++ b/Source/Applications/ptpd/src/dep/net.c
+@@ -44,6 +44,12 @@
+ Boolean 
+ netShutdown(NetPath * netPath)
+ {
++#if defined(SOCKETS_WSA2)
++    /* Closing both Windows sockets drops their memberships, including partial
++     * initialization. Do not use an uninitialized or already closed handle. */
++    netPath->multicastAddr = netPath->peerMulticastAddr = netPath->unicastAddr = 0;
++    return netShutdownWSA2(netPath);
++#else
+     struct ip_mreq imr;
+ 
+     /* Close General Multicast */
+@@ -81,6 +87,7 @@
+     netPath->generalSock = -1;
+ #endif
+     return TRUE;
++#endif
+ }
+ 
+ /*Test if network layer is OK for PTP*/
+@@ -286,8 +293,8 @@
+  * 
+  * @return TRUE if successful
+  */
+-Boolean 
+-netInit(NetPath * netPath, RunTimeOpts * rtOpts, PtpClock * ptpClock)
++static Boolean
++netInitImpl(NetPath * netPath, RunTimeOpts * rtOpts, PtpClock * ptpClock)
+ {
+     int temp;
+     struct in_addr interfaceAddr, netAddr;
+@@ -303,12 +310,33 @@
+ #endif
+ 
+     /* open sockets */
++#if defined(SOCKETS_WSA2)
++    {
++        u_long nonblocking = 1;
++        netPath->eventSock = socket(PF_INET, SOCK_DGRAM, IPPROTO_UDP);
++        if (netPath->eventSock == INVALID_SOCKET) {
++            ERROR("Event socket creation failed: WSA %d\n", WSAGetLastError());
++            return FALSE;
++        }
++        netPath->generalSock = socket(PF_INET, SOCK_DGRAM, IPPROTO_UDP);
++        if (netPath->generalSock == INVALID_SOCKET) {
++            ERROR("General socket creation failed: WSA %d\n", WSAGetLastError());
++            return FALSE;
++        }
++        if (ioctlsocket(netPath->eventSock, FIONBIO, &nonblocking) == SOCKET_ERROR ||
++            ioctlsocket(netPath->generalSock, FIONBIO, &nonblocking) == SOCKET_ERROR) {
++            ERROR("Cannot configure nonblocking PTP sockets: WSA %d\n", WSAGetLastError());
++            return FALSE;
++        }
++    }
++#else
+     if ((netPath->eventSock = socket(PF_INET, SOCK_DGRAM, IPPROTO_UDP)) < 0
+         || (netPath->generalSock = socket(PF_INET, SOCK_DGRAM, 
+                           IPPROTO_UDP)) < 0) {
+         PERROR("failed to initialize sockets");
+         return FALSE;
+     }
++#endif
+     /* find a network interface */
+     if (!(interfaceAddr.s_addr = 
+           findIface(rtOpts->ifaceName, 
+@@ -474,6 +502,16 @@
+     return TRUE;
+ }
+ 
++Boolean
++netInit(NetPath *netPath, RunTimeOpts *rtOpts, PtpClock *ptpClock)
++{
++    Boolean ok = netInitImpl(netPath, rtOpts, ptpClock);
++#if defined(SOCKETS_WSA2)
++    if (!ok) netShutdown(netPath);
++#endif
++    return ok;
++}
++
+ /*Check if data have been received*/
+ int 
+ netSelect(TimeInternal * timeout, NetPath * netPath)
+diff --git a/Source/Applications/ptpd/src/dep/net_win32.c b/Source/Applications/ptpd/src/dep/net_win32.c
+--- a/Source/Applications/ptpd/src/dep/net_win32.c
++++ b/Source/Applications/ptpd/src/dep/net_win32.c
+@@ -47,36 +47,33 @@
+  * @return TRUE if successful
+  */
+ Boolean
+-netShutdownWSA2(NetPath * netPath)
+-{
+-    /* Close sockets */
+-    if (netPath->eventSock > 0)
+-        closesocket(netPath->eventSock);
+-    netPath->eventSock = -1;
+-
+-    if (netPath->generalSock > 0)
+-        closesocket(netPath->generalSock);
+-    netPath->generalSock = -1;
+-
+-    /* Close all event handles */
++netShutdownWSA2(NetPath *netPath)
++{
++    if (netPath->wsaStarted) {
++        if (netPath->eventSock != INVALID_SOCKET)
++            closesocket(netPath->eventSock);
++        if (netPath->generalSock != INVALID_SOCKET)
++            closesocket(netPath->generalSock);
++    }
++    netPath->eventSock = netPath->generalSock = INVALID_SOCKET;
+     if (netPath->eventHEvent) {
+         WSACloseEvent(netPath->eventHEvent);
+-        netPath->eventHEvent = 0;
++        netPath->eventHEvent = NULL;
+     }
+     if (netPath->generalHEvent) {
+         WSACloseEvent(netPath->generalHEvent);
+-        netPath->generalHEvent = 0;
+-    }
+-    /* Close WinSock */
+-    WSACleanup();
+-
++        netPath->generalHEvent = NULL;
++    }
+ #if defined(TIMESTAMPING_PCAP)
+-    /* if using PCAP, close it */
+-    if(netPath->eventPcap) {
++    if (netPath->eventPcap) {
+         pcap_close(netPath->eventPcap);
+-    }
+-#endif
+-
++        netPath->eventPcap = NULL;
++    }
++#endif
++    if (netPath->wsaStarted) {
++        WSACleanup();
++        netPath->wsaStarted = FALSE;
++    }
+     return TRUE;
+ }
+ 
+@@ -125,6 +122,8 @@
+     if(NO_ERROR != dwRetVal) {
+         SetLastError(dwRetVal);
+         PERROR("GetAdaptersAddresses");
++        if (pAddresses) HeapFree(GetProcessHeap(), 0, pAddresses);
++        return FALSE;
+     }
+ 
+     /* walk array */
+@@ -133,7 +132,8 @@
+             continue;
+         }
+ 
+-        if(NULL == pCurrAddresses->FirstUnicastAddress) {
++        if (pCurrAddresses->OperStatus != IfOperStatusUp ||
++            NULL == pCurrAddresses->FirstUnicastAddress) {
+             continue;
+         }
+ 
+@@ -149,6 +149,8 @@
+             strncpy(ifaceName, pCurrAddresses->AdapterName, IFACE_NAME_LENGTH);
+             memcpy(uuid, pCurrAddresses->PhysicalAddress, min(pCurrAddresses->PhysicalAddressLength, PTP_UUID_LENGTH));
+             *ifaceAddr = addr->sin_addr;
++            /* Read-only capability snapshot on the selected interface. */
++            reportTimestampCapabilitiesWin32(pCurrAddresses->IfIndex);
+             result = TRUE;
+         }
+     }
+@@ -182,16 +184,18 @@
+     WORD version;
+     int ret = 0;
+ 
++    if (netPath->wsaStarted) return TRUE;
++    netPath->eventSock = netPath->generalSock = INVALID_SOCKET;
+     // Winsock 2 required
+     version = (MAKEWORD(2, 2));
+     ret = WSAStartup(version, &data);
+ 
+     if(ret != 0)
+     {
+-        PERROR("netInitWSA2");
+-        return FALSE;
+-    }
+-
++        ERROR("WSAStartup failed: %d\n", ret);
++        return FALSE;
++    }
++    netPath->wsaStarted = TRUE;
+     return TRUE;
+ }
+ 
+@@ -265,49 +269,40 @@
+  * result < 0: error occured
+  */
+ int
+-netSelectWSA2(TimeInternal * timeout, NetPath * netPath)
+-{
+-    int ret = 0;
+-    int n = 0;
+-
+-    WSAEVENT pEvents[4];
+-
+-    // initialize events
+-    if(!netPath->eventHEvent) {
+-        netPath->eventHEvent = WSACreateEvent();
+-        WSAEventSelect(netPath->eventSock, netPath->eventHEvent, FD_READ);
+-
+-        netPath->generalHEvent = WSACreateEvent();
+-        WSAEventSelect(netPath->generalSock, netPath->generalHEvent, FD_READ);
+-    }
+-
+-    pEvents[n++] = netPath->eventHEvent;
+-
+-    pEvents[n++] = netPath->generalHEvent;
+-
+-    if(NULL != TimerSelectInterrupt) {
+-        pEvents[n++] = TimerSelectInterrupt;
+-    }
+-
++netSelectWSA2(TimeInternal *timeout, NetPath *netPath)
++{
++    int ret;
++    fd_set readers;
++    struct timeval tv;
++    /* Never wait forever: service monotonic timers and the listening retry
++     * even if Windows loses a socket notification or multicast traffic. */
++    uint64_t usec = 200000;
++    if (timeout && timeout->seconds >= 0 && timeout->nanoseconds >= 0) {
++        uint64_t requested = (uint64_t)timeout->seconds * 1000000ULL + timeout->nanoseconds / 1000;
++        if (requested < usec) usec = requested;
++    }
++    if (!netPath->wsaStarted || netPath->eventSock == INVALID_SOCKET ||
++        netPath->generalSock == INVALID_SOCKET) {
++        ERROR("PTP socket pair unavailable\n");
++        return -1;
++    }
++    FD_ZERO(&readers);
++    FD_SET(netPath->eventSock, &readers);
++    FD_SET(netPath->generalSock, &readers);
++    tv.tv_sec = (long)(usec / 1000000);
++    tv.tv_usec = (long)(usec % 1000000);
++    ret = select(0, &readers, NULL, NULL, &tv);
++    if (ret == SOCKET_ERROR) {
++        int err = WSAGetLastError();
++        if (err == WSAEINTR) return 0;
++        ERROR("PTP socket select failed: WSA %d\n", err);
++        return -1;
++    }
+ #if defined(TIMESTAMPING_PCAP)
+-    pEvents[n++] = pcap_getevent(netPath->eventPcap);
+-#endif
+-    ret = WaitForMultipleObjects(n, pEvents, FALSE, INFINITE);
+-
+-    if (ret >= WSA_WAIT_EVENT_0) {
+-        ret -= WSA_WAIT_EVENT_0;
+-        ret += 1;
+-
+-        /* cleare appropriate event*/
+-        ResetEvent(pEvents[ret-1]);
+-
+-        /* if the event is from timer, return value is 0 */
+-        if(pEvents[ret-1] == TimerSelectInterrupt) {
+-            ret = 0;
+-        }
+-    } else {
+-        ret = 0;
+-    }
++    if (ret == 0 && netPath->eventPcap &&
++        WaitForSingleObject(pcap_getevent(netPath->eventPcap), 0) == WAIT_OBJECT_0)
++        return 1;
++#endif
+     return ret;
+ }
+ 
+@@ -341,34 +336,30 @@
+ }
+ #endif
+ 
++/* Socket handles are made nonblocking during initialization. Windows errors
++ * other than a harmless empty/interrupted receive must reach the state machine. */
++static ssize_t
++recvDatagramWSA2(SOCKET sock, Octet *buf)
++{
++    struct sockaddr_in addr;
++    int addr_len = sizeof(addr);
++    int ret = recvfrom(sock, buf, PACKET_SIZE, 0, (struct sockaddr *)&addr, &addr_len);
++    if (ret == SOCKET_ERROR) {
++        int err = WSAGetLastError();
++        if (err == WSAEWOULDBLOCK || err == WSAEINTR) return 0;
++        ERROR("PTP UDP receive failed: WSA %d\n", err);
++        return -1;
++    }
++    return ret;
++}
++
+ ssize_t
+-netRecvEventWSA2(Octet *buf, TimeInternal *time, NetPath * netPath)
+-{
+-    ssize_t ret;
+-    struct sockaddr_in addr;
+-    socklen_t addr_len = sizeof(struct sockaddr_in);
+-
++netRecvEventWSA2(Octet *buf, TimeInternal *time, NetPath *netPath)
++{
+ #if defined(TIMESTAMPING_GET_TIME)
+-    if(NULL != time) {
+-        /* we dont have better oportunity to recieve timestamp (if not using WinPcap) */
+-        getTime(time);
+-    }
+-#endif
+-
+-    ret = recvfrom(netPath->eventSock, buf, PACKET_SIZE, MSG_PEEK, (struct sockaddr *)&addr, &addr_len);
+-    if(ret > 0) {
+-        ret = recvfrom(netPath->eventSock, buf, PACKET_SIZE, 0, (struct sockaddr *)&addr, &addr_len);
+-    } else {
+-        errno = EAGAIN;
+-        ret = 0;
+-    }
+-    if(ret <= 0) {
+-        if(errno == EAGAIN || errno == EINTR)
+-            return 0;
+-        return ret;
+-    }
+-
+-    return ret;
++    if (time) getTime(time);
++#endif
++    return recvDatagramWSA2(netPath->eventSock, buf);
+ }
+ 
+ /**
+@@ -383,26 +374,7 @@
+  */
+ 
+ ssize_t
+-netRecvGeneralWSA2(Octet * buf, NetPath * netPath)
+-{
+-    ssize_t ret;
+-    struct sockaddr_in addr;
+-    socklen_t addr_len = sizeof(struct sockaddr_in);
+-
+-    /* on windows platform is not MSG_DONTWAIT, using MSG_PEEK insted */
+-    ret = recvfrom(netPath->generalSock, buf, PACKET_SIZE, MSG_PEEK, (struct sockaddr *)&addr, &addr_len);
+-    if(ret > 0) {
+-        ret = recvfrom(netPath->generalSock, buf, PACKET_SIZE, 0, (struct sockaddr *)&addr, &addr_len);
+-    } else {
+-        errno = EAGAIN;
+-        ret = 0;
+-    }
+-
+-    if (ret <= 0) {
+-        if (errno == EAGAIN || errno == EINTR)
+-            return 0;
+-
+-        return ret;
+-    }
+-    return ret;
++netRecvGeneralWSA2(Octet *buf, NetPath *netPath)
++{
++    return recvDatagramWSA2(netPath->generalSock, buf);
+ }
+\ No newline at end of file
+diff --git a/Source/Applications/ptpd/src/dep/ptpd_dep.h b/Source/Applications/ptpd/src/dep/ptpd_dep.h
+--- a/Source/Applications/ptpd/src/dep/ptpd_dep.h
++++ b/Source/Applications/ptpd/src/dep/ptpd_dep.h
+@@ -210,10 +210,14 @@
+ void 	adjTime(Integer32);
+ #endif /* __APPLE__ */
+ #if defined(__WIN32__)
++void initializeTimeWin32(void);
++void reportTimeWin32(void);
+ void getTimeWin32(TimeInternal * time);
++void reportTimestampCapabilitiesWin32(unsigned long ifIndex);
+ void setTimeWin32(TimeInternal * time);
+ Boolean adjFreqWin32(Integer32 adj);
+ Boolean EnableSystemTimeAdjustment(void);
++Boolean ReleaseSystemTimeAdjustment(void);
+ #endif
+ 
+ /** \}*/
+diff --git a/Source/Applications/ptpd/src/dep/servo.c b/Source/Applications/ptpd/src/dep/servo.c
+--- a/Source/Applications/ptpd/src/dep/servo.c
++++ b/Source/Applications/ptpd/src/dep/servo.c
+@@ -63,6 +63,7 @@
+ {
+ 
+     TimeInternal slave_to_master_delay;
++    TimeInternal pathDelay;
+ 
+     /* calc 'slave_to_master_delay' */
+     subTime(&slave_to_master_delay, &ptpClock->delay_req_receive_time, 
+@@ -96,22 +97,23 @@
+         subTime(&ptpClock->delaySM, &ptpClock->delay_req_receive_time, 
+             &ptpClock->delay_req_send_time);
+ 
+-        /* update 'one_way_delay' */
+-        addTime(&ptpClock->meanPathDelay, &ptpClock->delaySM, 
+-            &ptpClock->delayMS);
+-
+-        /* Substract correctionField */
+-        subTime(&ptpClock->meanPathDelay, &ptpClock->meanPathDelay, 
+-            correctionField);
+-
+-        /* Compute one-way delay */
+-        divTime(&ptpClock->meanPathDelay, 2);
+-
+-        if (ptpClock->meanPathDelay.seconds) {
+-            /* cannot filter with secs, clear filter */
+-            owd_filt->s_exp = owd_filt->nsec_prev = 0;
+-            return;
+-        }
++        /* Compute a candidate before publishing it to the servo. */
++        addTime(&pathDelay, &ptpClock->delaySM, &ptpClock->delayMS);
++        subTime(&pathDelay, &pathDelay, correctionField);
++
++        /* A negative E2E path delay is invalid; keep the last valid
++         * estimate and the existing delay filter state. */
++        if (pathDelay.seconds < 0 || pathDelay.nanoseconds < 0) {
++            INFO("updateDelay rejected negative E2E path delay\n");
++            return;
++        }
++
++        divTime(&pathDelay, 2);
++        if (pathDelay.seconds != 0) {
++            INFO("updateDelay rejected E2E path delay >= 1 second\n");
++            return;
++        }
++        ptpClock->meanPathDelay = pathDelay;
+         /* avoid overflowing filter */
+         s = rtOpts->s;
+         while (abs(owd_filt->y) >> (31 - s))
+diff --git a/Source/Applications/ptpd/src/dep/startup.c b/Source/Applications/ptpd/src/dep/startup.c
+--- a/Source/Applications/ptpd/src/dep/startup.c
++++ b/Source/Applications/ptpd/src/dep/startup.c
+@@ -125,6 +125,11 @@
+ void 
+ ptpdShutdown()
+ {
++#if defined(__WIN32__)
++    ReleaseSystemTimeAdjustment();
++#endif
++    if (!ptpClock)
++        return;
+     netShutdown(&ptpClock->netPath);
+ 
+     free(ptpClock->foreign);
+@@ -388,11 +393,15 @@
+ 
+ #if defined(__WIN32__)
+     /* Enable Time adjustments if needed using windows SE policy*/
+-    if((rtOpts->noAdjust == 0)
+-        && (EnableSystemTimeAdjustment() == FALSE))
++    if (!rtOpts->noAdjust &&
++        (!EnableSystemTimeAdjustment() || !adjFreqWin32(0)))
+     {
+-        ERROR("Cannot enable time adjustment\n");
+-        rtOpts->noAdjust = FALSE;
++        ERROR("Cannot enable time adjustment; run elevated or use -t for monitoring only\n");
++        *ret = 4;
++        free(ptpClock->foreign);
++        free(ptpClock);
++        ptpClock = NULL;
++        return 0;
+     }
+ #endif
+ 
+diff --git a/Source/Applications/ptpd/src/dep/sys.c b/Source/Applications/ptpd/src/dep/sys.c
+--- a/Source/Applications/ptpd/src/dep/sys.c
++++ b/Source/Applications/ptpd/src/dep/sys.c
+@@ -107,6 +107,15 @@
+ 		}
+ 		vsyslog(priority, format, ap);
+ 	} else {
++        TimeInternal now;
++        time_t epoch;
++        char stamp[32];
++        struct tm *local;
++        getTime(&now);
++        epoch = now.seconds;
++        local = localtime(&epoch);
++        if (local && strftime(stamp, sizeof(stamp), "%Y-%m-%d %H:%M:%S", local))
++            fprintf(stdout, "%s ", stamp);
+ 		fprintf(stdout, "(ptpd %s) ",
+ 			priority == LOG_EMERG ? "emergency" :
+ 			priority == LOG_ALERT ? "alert" :
+@@ -118,6 +127,8 @@
+ 			priority == LOG_DEBUG ? "debug" :
+ 			"???");
+ 		vfprintf(stdout, format, ap);
++        if (!*format || format[strlen(format)-1] != '\n') fputc('\n', stdout);
++        fflush(stdout);
+ 	}
+ 	va_end(ap);
+ }
+@@ -156,7 +167,7 @@
+ 		start = 0;
+ 		printf("timestamp, state, clock ID, one way delay, "
+ 		       "offset from master, slave to master, "
+-		       "master to slave, drift");
++		       "master to slave, drift\n");
+ 		fflush(stdout);
+ 	}
+ 	memset(sbuf, ' ', sizeof(sbuf));
+@@ -166,7 +177,7 @@
+ 	strftime(time_str, MAXTIMESTR, "%Y-%m-%d %X", localtime(&now_seconds));
+ 
+ 	len += snprintf(sbuf + len, sizeof(sbuf) - len, "%s%s:%09d, %s",
+-		       rtOpts->csvStats ? "\n" : "\rstate: ",
++		       rtOpts->csvStats ? "" : "\rstate: ",
+ 		       time_str, (int)now.nanoseconds,
+ 		       translatePortState(ptpClock));
+ 
+@@ -228,7 +239,9 @@
+ 			len += snprintf(sbuf + len, sizeof(sbuf) - len, ")");
+ 		}
+ 	}
+-	write(1, sbuf, rtOpts->csvStats ? len : SCREEN_MAXSZ + 1);
++	fwrite(sbuf, 1, rtOpts->csvStats ? len : SCREEN_MAXSZ + 1, stdout);
++    if (rtOpts->csvStats) fputc('\n', stdout);
++    fflush(stdout);
+ }
+ 
+ /*
+diff --git a/Source/Applications/ptpd/src/dep/sys_win32.c b/Source/Applications/ptpd/src/dep/sys_win32.c
+--- a/Source/Applications/ptpd/src/dep/sys_win32.c
++++ b/Source/Applications/ptpd/src/dep/sys_win32.c
+@@ -42,13 +42,50 @@
+ HANDLE TimerHandle;
+ HANDLE TimerSelectInterrupt = NULL;
+ 
++/* Resolve once, before startup or any worker/console callbacks. Older
++ * Windows versions must not acquire a new loader-time dependency. */
++typedef VOID (WINAPI *UtcFileTimeFn)(LPFILETIME);
++static UtcFileTimeFn utcFileTime = GetSystemTimeAsFileTime;
++static const char *utcTimestampMode = "legacy";
++
++void
++initializeTimeWin32(void)
++{
++    HMODULE kernel = GetModuleHandleA("kernel32.dll");
++    char legacy[2] = {0, 0};
++    UtcFileTimeFn precise = NULL;
++
++    utcFileTime = GetSystemTimeAsFileTime;
++    if (GetEnvironmentVariableA("PTPD_LEGACY_TIMESTAMP", legacy, 2) == 1
++        && legacy[0] == '1') {
++        utcTimestampMode = "legacy-forced";
++        return;
++    }
++    if (kernel)
++        precise = (UtcFileTimeFn)GetProcAddress(kernel, "GetSystemTimePreciseAsFileTime");
++    if (precise) {
++        utcFileTime = precise;
++        utcTimestampMode = "precise";
++    } else {
++        utcTimestampMode = "legacy-fallback";
++    }
++}
++
++void
++reportTimeWin32(void)
++{
++    INFO("TSCLOCK mode=%s source=%s timestamp_site=application-before-recvfrom; no kernel/NIC packet timestamps\n",
++         utcTimestampMode, utcFileTime == GetSystemTimeAsFileTime
++         ? "GetSystemTimeAsFileTime" : "GetSystemTimePreciseAsFileTime");
++}
++
+ void
+ getTimeWin32(TimeInternal * time)
+ {
+     FILETIME           WindowsUTCTime;
+     uint64_t            U64WindowsTime;
+ 
+-    GetSystemTimeAsFileTime(&WindowsUTCTime);
++    utcFileTime(&WindowsUTCTime);
+     U64WindowsTime = WindowsUTCTime.dwHighDateTime;
+     U64WindowsTime <<= 32;
+     U64WindowsTime += WindowsUTCTime.dwLowDateTime;
+@@ -91,16 +128,60 @@
+     SetSystemTime(&WindowsSystemTime);
+ }
+ 
++/* The servo supplies a signed frequency correction in ppb. The Win32
++ * API expects the absolute adjustment per nominal clock increment. */
++static Boolean clockAdjustmentApplied = FALSE;
++
+ Boolean
+ adjFreqWin32(Integer32 adj)
+ {
++    DWORD current, increment;
++    BOOL disabled;
++    int64_t scaled, target;
++
+     if(adj > ADJ_FREQ_MAX)
+         adj = ADJ_FREQ_MAX;
+     else if(adj < -ADJ_FREQ_MAX)
+         adj = -ADJ_FREQ_MAX;
+ 
+-    /* 100 ns units */
+-    return SetSystemTimeAdjustment(adj/100/CLOCK_INTERRUPTS_PER_SECOND, FALSE);
++    if (!GetSystemTimeAdjustment(&current, &increment, &disabled)) {
++        ERROR("GetSystemTimeAdjustment failed (Win32 error %lu)\n", GetLastError());
++        return FALSE;
++    }
++    if (!increment) {
++        ERROR("GetSystemTimeAdjustment returned zero clock increment\n");
++        return FALSE;
++    }
++    scaled = (int64_t)increment * adj;
++    /* Round to the nearest 100-ns increment, symmetrically for both signs. */
++    scaled += scaled >= 0 ? 500000000LL : -500000000LL;
++    target = (int64_t)increment + scaled / 1000000000LL;
++    if (target <= 0 || target > 0xFFFFFFFFLL) {
++        ERROR("Clock adjustment out of range\n");
++        return FALSE;
++    }
++    if (!SetSystemTimeAdjustment((DWORD)target, FALSE)) {
++        ERROR("SetSystemTimeAdjustment failed (Win32 error %lu, target %lu, nominal %lu)\n",
++              GetLastError(), (DWORD)target, increment);
++        return FALSE;
++    }
++    clockAdjustmentApplied = TRUE;
++    return TRUE;
++}
++
++/* Relinquish adjustment ownership at orderly shutdown; diagnostic runs
++ * must not touch the clock. A forcibly killed process still needs recovery. */
++Boolean
++ReleaseSystemTimeAdjustment(void)
++{
++    if (!clockAdjustmentApplied)
++        return TRUE;
++    if (!SetSystemTimeAdjustment(0, TRUE)) {
++        ERROR("Cannot release time adjustment (Win32 error %lu)\n", GetLastError());
++        return FALSE;
++    }
++    clockAdjustmentApplied = FALSE;
++    return TRUE;
+ }
+ 
+ int inet_aton(const char* cp, struct in_addr* inp)
+@@ -118,7 +199,7 @@
+ Boolean
+ EnableSystemTimeAdjustment(void)
+ {
+-    HANDLE TokenHandle;
++    HANDLE TokenHandle = NULL;
+     TOKEN_PRIVILEGES NewState;
+     Boolean result = TRUE;
+     /* Check windows >= XP */
+@@ -140,7 +221,9 @@
+         goto exit;
+     }
+ 
+-    if (!AdjustTokenPrivileges(TokenHandle, FALSE, &NewState, 0, NULL, NULL))
++    SetLastError(ERROR_SUCCESS);
++    if (!AdjustTokenPrivileges(TokenHandle, FALSE, &NewState, 0, NULL, NULL)
++        || GetLastError() != ERROR_SUCCESS)
+     {
+         PERROR("AdjustTokenPrivileges");
+         result = FALSE;
+diff --git a/Source/Applications/ptpd/src/dep/timer.c b/Source/Applications/ptpd/src/dep/timer.c
+--- a/Source/Applications/ptpd/src/dep/timer.c
++++ b/Source/Applications/ptpd/src/dep/timer.c
+@@ -40,6 +40,9 @@
+ 
+ #define TIMER_INTERVAL 1
+ unsigned int elapsed;
++#if defined(__WIN32__)
++static ULONGLONG timerTickBase;
++#endif
+ 
+ void 
+ catch_alarm(int sig)
+@@ -52,15 +55,10 @@
+ initTimer(void)
+ {
+ #if defined(__WIN32__)
+-	struct timeval tv;
+-
+-	DBG("initTimer\n");
+-
++	/* No timer-queue callback or event needed: select wakes at least every
++	 * 200 ms. GetTickCount64 does not jump when UTC is disciplined. */
+ 	elapsed = 0;
+-	tv.tv_sec = TIMER_INTERVAL;
+-	tv.tv_usec = 0;
+-
+-	setitimerWin32(&tv, catch_alarm);
++	timerTickBase = GetTickCount64();
+ #else
+ 	struct itimerval itimer;
+ 
+@@ -82,9 +80,16 @@
+ {
+ 	int i, delta;
+ 
++#if defined(__WIN32__)
++	{
++	    ULONGLONG seconds = (GetTickCount64() - timerTickBase) / 1000ULL;
++	    delta = seconds > INT_MAX ? INT_MAX : (int)seconds;
++	    timerTickBase += (ULONGLONG)delta * 1000ULL;
++	}
++#else
+ 	delta = elapsed;
+ 	elapsed = 0;
+-
++#endif
+ 	if (delta <= 0)
+ 		return;
+ 
+diff --git a/Source/Applications/ptpd/src/dep/timestamp_caps_win32.c b/Source/Applications/ptpd/src/dep/timestamp_caps_win32.c
+new file mode 100644
+--- /dev/null
++++ b/Source/Applications/ptpd/src/dep/timestamp_caps_win32.c
+@@ -0,0 +1,58 @@
++/* Read-only native capability query; deliberately isolated from the older
++ * PTPd Win32 SDK target. No timestamping or network settings are changed. */
++#define WIN32_LEAN_AND_MEAN
++#define _WIN32_WINNT 0x0A00
++#define NTDDI_VERSION 0x0A00000A /* Windows 10 FE SDK header declarations */
++#include <winsock2.h>
++#include <windows.h>
++#include <iphlpapi.h>
++#include <stdio.h>
++
++typedef DWORD (WINAPI *QueryCapsFn)(const NET_LUID *, PINTERFACE_TIMESTAMP_CAPABILITIES);
++typedef NETIO_STATUS (WINAPI *IndexToLuidFn)(NET_IFINDEX, PNET_LUID);
++
++static void queryCaps(HMODULE dll, const NET_LUID *luid, const char *api, const char *kind)
++{
++    QueryCapsFn query = (QueryCapsFn)GetProcAddress(dll, api);
++    INTERFACE_TIMESTAMP_CAPABILITIES cap = {0};
++    DWORD err;
++    if (!query) {
++        printf("TSCAP %s api_unavailable=%s\n", kind, api);
++        return;
++    }
++    err = query(luid, &cap);
++    if (err != NO_ERROR) {
++        printf("TSCAP %s error=%lu api=%s\n", kind, err, api);
++        return;
++    }
++    printf("TSCAP %s hw_freq_hz=%llu cross=%u hw_ptpv2_ipv4_event_rx=%u hw_ptpv2_ipv4_event_tx=%u "
++           "hw_ptpv2_ipv4_all_rx=%u hw_ptpv2_ipv4_all_tx=%u hw_all_rx=%u hw_all_tx=%u hw_tagged_tx=%u "
++           "sw_all_rx=%u sw_all_tx=%u sw_tagged_tx=%u\n",
++           kind, (unsigned long long)cap.HardwareClockFrequencyHz, (unsigned)cap.SupportsCrossTimestamp,
++           (unsigned)cap.HardwareCapabilities.PtpV2OverUdpIPv4EventMessageReceive,
++           (unsigned)cap.HardwareCapabilities.PtpV2OverUdpIPv4EventMessageTransmit,
++           (unsigned)cap.HardwareCapabilities.PtpV2OverUdpIPv4AllMessageReceive,
++           (unsigned)cap.HardwareCapabilities.PtpV2OverUdpIPv4AllMessageTransmit,
++           (unsigned)cap.HardwareCapabilities.AllReceive, (unsigned)cap.HardwareCapabilities.AllTransmit,
++           (unsigned)cap.HardwareCapabilities.TaggedTransmit,
++           (unsigned)cap.SoftwareCapabilities.AllReceive, (unsigned)cap.SoftwareCapabilities.AllTransmit,
++           (unsigned)cap.SoftwareCapabilities.TaggedTransmit);
++}
++
++void reportTimestampCapabilitiesWin32(unsigned long ifIndex)
++{
++    HMODULE dll = GetModuleHandleA("iphlpapi.dll");
++    IndexToLuidFn convert = dll ? (IndexToLuidFn)GetProcAddress(dll, "ConvertInterfaceIndexToLuid") : NULL;
++    NET_LUID luid;
++    DWORD err;
++    printf("TSCAP interface_index=%lu read_only=1 packet_timestamping_enabled_by_client=0\n", ifIndex);
++    if (!convert) {
++        puts("TSCAP interface conversion API unavailable");
++    } else if ((err = convert(ifIndex, &luid)) != NO_ERROR) {
++        printf("TSCAP interface conversion error=%lu\n", err);
++    } else {
++        queryCaps(dll, &luid, "GetInterfaceSupportedTimestampCapabilities", "supported");
++        queryCaps(dll, &luid, "GetInterfaceActiveTimestampCapabilities", "active");
++    }
++    fflush(stdout);
++}
+diff --git a/Source/Applications/ptpd/src/protocol.c b/Source/Applications/ptpd/src/protocol.c
+--- a/Source/Applications/ptpd/src/protocol.c
++++ b/Source/Applications/ptpd/src/protocol.c
+@@ -67,6 +67,139 @@
+ 
+ void addForeign(Octet*,MsgHeader*,PtpClock*);
+ 
++#if defined(__WIN32__)
++/* Use monotonic time: the system clock may be stepped by PTP. */
++static ULONGLONG listeningSince;
++#define PTP_LISTEN_RETRY_MS 30000ULL
++#define RX_DIAG_PERIOD_MS 10000ULL
++#define RX_DIAG_TRACE_CAP 128
++#include "rx_pair_cache.h"
++static RxPairCache pairCache;
++static PortIdentity pairParent;
++static UInteger8 pairDomain;
++static int pairParentValid;
++
++static void resetRxPairs(void)
++{
++    rxPairCacheReset(&pairCache);
++    pairParentValid = 0;
++}
++
++/* A changed parent in the same port state also invalidates cached halves. */
++static void selectPairParent(PtpClock *clock)
++{
++    if (!pairParentValid || pairDomain != clock->domainNumber ||
++        pairParent.portNumber != clock->parentPortIdentity.portNumber ||
++        memcmp(pairParent.clockIdentity, clock->parentPortIdentity.clockIdentity,
++               CLOCK_IDENTITY_LENGTH) != 0) {
++        rxPairCacheReset(&pairCache);
++        pairParent = clock->parentPortIdentity;
++        pairDomain = clock->domainNumber;
++        pairParentValid = 1;
++    }
++}
++typedef struct {
++    char kind;
++    unsigned seq, detail;
++} RxTrace;
++static struct {
++    ULONGLONG start;
++    unsigned eventRx, generalRx, wrongVersion, wrongDomain;
++    unsigned syncRx, followRx, pairs, oneStep, reordered;
++    unsigned duplicate, late, expired, evicted, superseded;
++    unsigned n, dropped;
++    RxTrace trace[RX_DIAG_TRACE_CAP];
++} rxDiag;
++
++static void rxTrace(char kind, unsigned seq, unsigned detail)
++{
++    RxTrace *entry;
++    if (rxDiag.n == RX_DIAG_TRACE_CAP) { rxDiag.dropped++; return; }
++    entry = &rxDiag.trace[rxDiag.n++];
++    entry->kind = kind;
++    entry->seq = seq;
++    entry->detail = detail;
++}
++
++static void updatePairedClock(RunTimeOpts *opts, PtpClock *clock)
++{
++    /* A clock step invalidates pending receive timestamps, including one-step Sync. */
++    int step = !opts->noAdjust && !opts->noResetClock && !opts->maxReset &&
++               clock->offsetFromMaster.seconds != 0;
++    updateClock(opts, clock);
++    if (step) memset(pairCache.slot, 0, sizeof(pairCache.slot));
++}
++
++/* The two timestamp/correction pairs must come from the SAME sequence.
++ * Follow_Up can be delivered by Winsock before its Sync on another socket.
++ * Copy the original Sync receive time, never timestamp at Follow_Up receipt. */
++static void handleRxPair(PtpClock *clock, RunTimeOpts *opts, uint16_t seq,
++    enum RxPairPart part, const TimeInternal *stamp, const TimeInternal *correction)
++{
++    TimeInternal totalCorrection;
++    RxPairResult result;
++    selectPairParent(clock);
++    result = rxPairSubmit(&pairCache, seq, part, stamp, correction, GetTickCount64());
++    rxDiag.expired += result.expired;
++    rxDiag.evicted += result.evicted;
++    rxDiag.superseded += result.superseded;
++    if (result.status == RX_PAIR_DUPLICATE) {
++        rxDiag.duplicate++;
++        rxTrace('D', seq, part);
++        return;
++    }
++    if (result.status == RX_PAIR_LATE) {
++        rxDiag.late++;
++        rxTrace('L', seq, part);
++        return;
++    }
++    rxTrace(part == RX_PART_SYNC ? 'A' : 'B', seq, 0);
++    if (result.status != RX_PAIR_COMPLETE) return;
++
++    clock->sync_receive_time = result.pair.syncReceive;
++    clock->lastSyncCorrectionField = result.pair.syncCorrection;
++    clock->waitingForFollow = FALSE; /* legacy slot is not used on Windows */
++    clock->recvSyncSequenceId = seq;
++    addTime(&totalCorrection, &result.pair.followCorrection,
++            &result.pair.syncCorrection);
++    updateOffset(&result.pair.followOrigin, &clock->sync_receive_time,
++                 &clock->ofm_filt, opts, clock, &totalCorrection);
++    updatePairedClock(opts, clock);
++    rxDiag.pairs++;
++    if (result.reordered) rxDiag.reordered++;
++    rxTrace(result.reordered ? 'R' : 'P', seq, 0);
++}
++
++static void rxDiagReport(ULONGLONG now, PtpClock *clock)
++{
++    char trace[4096];
++    unsigned i;
++    size_t off = 0;
++    if (!rxDiag.start) { rxDiag.start = now; return; }
++    if (now - rxDiag.start < RX_DIAG_PERIOD_MS) return;
++    rxDiag.expired += rxPairExpire(&pairCache, now);
++    trace[0] = '\0';
++    for (i = 0; i < rxDiag.n; i++) {
++        int n = snprintf(trace + off, sizeof(trace) - off, "%s%c%u/%u",
++            i ? " " : "", rxDiag.trace[i].kind, rxDiag.trace[i].seq,
++            rxDiag.trace[i].detail);
++        if (n < 0 || (size_t)n >= sizeof(trace) - off) break;
++        off += (size_t)n;
++    }
++    INFO("RXDIAG ms=%llu state=%u udp319=%u udp320=%u version_skip=%u domain_skip=%u "
++        "sync=%u follow=%u pairs=%u one_step=%u reordered=%u duplicate=%u late=%u "
++        "expired=%u evicted=%u superseded=%u pending_slots=%u trace_dropped=%u trace=%s\n",
++        (unsigned long long)(now - rxDiag.start), (unsigned)clock->portState,
++        rxDiag.eventRx, rxDiag.generalRx, rxDiag.wrongVersion, rxDiag.wrongDomain,
++        rxDiag.syncRx, rxDiag.followRx, rxDiag.pairs, rxDiag.oneStep,
++        rxDiag.reordered, rxDiag.duplicate, rxDiag.late,
++        rxDiag.expired, rxDiag.evicted, rxDiag.superseded, rxPairPending(&pairCache),
++        rxDiag.dropped + rxDiag.n - i, trace);
++    memset(&rxDiag, 0, sizeof(rxDiag));
++    rxDiag.start = now;
++}
++#endif
++
+ /* loop forever. doState() has a switch for the actions and events to be
+    checked for 'port_state'. the actions and events may or may not change
+    'port_state' by calling toState(), but once they are done we loop around
+@@ -87,6 +220,22 @@
+         else if(!doInit(rtOpts, ptpClock))
+             return;
+         
++#if defined(__WIN32__)
++        {
++            ULONGLONG now = GetTickCount64();
++            rxDiagReport(now, ptpClock);
++            if (ptpClock->slaveOnly && ptpClock->portState == PTP_LISTENING) {
++                double announceTimeoutMs = 1000.0 * ptpClock->announceReceiptTimeout *
++                                           pow(2, ptpClock->logAnnounceInterval);
++                double retryMs = announceTimeoutMs > PTP_LISTEN_RETRY_MS ?
++                                 announceTimeoutMs : PTP_LISTEN_RETRY_MS;
++                if ((double)(now - listeningSince) >= retryMs) {
++                    INFO("No master; reopening PTP sockets\n");
++                    toState(PTP_INITIALIZING, rtOpts, ptpClock);
++                }
++            }
++        }
++#endif
+         if(ptpClock->message_activity)
+             DBGV("activity\n");
+         /* else */
+@@ -101,6 +250,9 @@
+     
+     ptpClock->message_activity = TRUE;
+     
++#if defined(__WIN32__)
++    resetRxPairs();
++#endif
+     /* leaving state tasks */
+     switch(ptpClock->portState)
+     {
+@@ -165,6 +317,9 @@
+                (pow(2,ptpClock->logAnnounceInterval)), 
+                ptpClock->itimer);
+         ptpClock->portState = PTP_LISTENING;
++#if defined(__WIN32__)
++        listeningSince = GetTickCount64();
++#endif
+         break;
+ 
+     case PTP_MASTER:
+@@ -249,6 +404,13 @@
+     /* initialize networking */
+     netShutdown(&ptpClock->netPath);
+     if(!netInit(&ptpClock->netPath, rtOpts, ptpClock)) {
++#if defined(__WIN32__)
++        if (rtOpts->ifaceName[0]) {
++            ERROR("Network initialization failed; retrying in 2 s\n");
++            Sleep(2000);
++            return TRUE; /* remain INITIALIZING and retry, not exit */
++        }
++#endif
+         if (rtOpts->ifaceName[0]) {
+             ERROR("failed to initialize network\n");
+             toState(PTP_FAULTY, rtOpts, ptpClock);
+@@ -258,6 +420,14 @@
+     }
+     
+     /* initialize other stuff */
++#if defined(__WIN32__)
++    memset(ptpClock->itimer, 0, sizeof(ptpClock->itimer));
++    ptpClock->number_foreign_records = 0;
++    ptpClock->foreign_record_i = 0;
++    ptpClock->record_update = FALSE;
++    ptpClock->waitingForFollow = FALSE;
++    rtOpts->offset_first_updated = FALSE;
++#endif
+     initData(rtOpts, ptpClock);
+     initTimer();
+     initClock(rtOpts, ptpClock);
+@@ -290,6 +460,11 @@
+             DBGV("event STATE_DECISION_EVENT\n");
+             ptpClock->record_update = FALSE;
+             state = bmc(ptpClock->foreign, rtOpts, ptpClock);
++#if defined(__WIN32__)
++            if (state == ptpClock->portState &&
++                (state == PTP_SLAVE || state == PTP_UNCALIBRATED))
++                selectPairParent(ptpClock);
++#endif
+             if(state != ptpClock->portState)
+                 toState(state, rtOpts, ptpClock);
+         }
+@@ -314,6 +489,10 @@
+     case PTP_SLAVE:
+         
+         handle(rtOpts, ptpClock);
++#if defined(__WIN32__)
++        if (ptpClock->portState == PTP_FAULTY)
++            return; /* do not mask a socket fault with an announce timeout */
++#endif
+         
+         if(timerExpired(ANNOUNCE_RECEIPT_TIMER, ptpClock->itimer))  
+         {
+@@ -389,6 +568,9 @@
+     ssize_t length;
+     Boolean isFromSelf;
+     TimeInternal time = { 0, 0 };
++#if defined(__WIN32__)
++    unsigned rxPort = 319;
++#endif
+   
+     if(!ptpClock->message_activity)	{
+         ret = netSelect(0, &ptpClock->netPath);
+@@ -412,6 +594,9 @@
+         toState(PTP_FAULTY, rtOpts, ptpClock);
+         return;
+     } else if(!length) {
++#if defined(__WIN32__)
++        rxPort = 320;
++#endif
+         length = netRecvGeneral(ptpClock->msgIbuf, &time,
+                     &ptpClock->netPath);
+         if(length < 0) {
+@@ -423,6 +608,9 @@
+     }
+   
+     ptpClock->message_activity = TRUE;
++#if defined(__WIN32__)
++    if (rxPort == 319) rxDiag.eventRx++; else rxDiag.generalRx++;
++#endif
+ 
+     if(length < HEADER_LENGTH) {
+         ERROR("message shorter than header length\n");
+@@ -433,12 +621,18 @@
+     msgUnpackHeader(ptpClock->msgIbuf, &ptpClock->msgTmpHeader);
+ 
+     if(ptpClock->msgTmpHeader.versionPTP != ptpClock->versionNumber) {
++#if defined(__WIN32__)
++        rxDiag.wrongVersion++;
++#endif
+         DBGV("ignore version %d message\n", 
+              ptpClock->msgTmpHeader.versionPTP);
+         return;
+     }
+ 
+     if(ptpClock->msgTmpHeader.domainNumber != ptpClock->domainNumber) {
++#if defined(__WIN32__)
++        rxDiag.wrongDomain++;
++#endif
+         DBGV("ignore message from domainNumber %d\n", 
+              ptpClock->msgTmpHeader.domainNumber);
+         return;
+@@ -462,10 +656,18 @@
+                    length, isFromSelf, rtOpts, ptpClock);
+         break;
+     case SYNC:
++#if defined(__WIN32__)
++        rxDiag.syncRx++;
++        rxTrace('S', ptpClock->msgTmpHeader.sequenceId, rxPort);
++#endif
+         handleSync(&ptpClock->msgTmpHeader, ptpClock->msgIbuf, 
+                length, &time, isFromSelf, rtOpts, ptpClock);
+         break;
+     case FOLLOW_UP:
++#if defined(__WIN32__)
++        rxDiag.followRx++;
++        rxTrace('F', ptpClock->msgTmpHeader.sequenceId, rxPort);
++#endif
+         handleFollowUp(&ptpClock->msgTmpHeader, ptpClock->msgIbuf, 
+                    length, isFromSelf, rtOpts, ptpClock);
+         break;
+@@ -639,6 +841,30 @@
+              header->sourcePortIdentity.portNumber);
+         
+         if (isFromCurrentParent) {
++#if defined(__WIN32__)
++            if ((header->flagField[0] & 0x02) == TWO_STEP_FLAG) {
++                if (rtOpts->recordFP)
++                    fprintf(rtOpts->recordFP, "%d %llu\n", header->sequenceId,
++                        ((time->seconds * 1000000000ULL) + time->nanoseconds));
++                integer64_to_internalTime(header->correctionfield, &correctionField);
++                handleRxPair(ptpClock, rtOpts, header->sequenceId,
++                             RX_PART_SYNC, time, &correctionField);
++                break;
++            }
++            /* A one-step update also advances the sequence watermark. */
++            selectPairParent(ptpClock);
++            if (pairCache.hasCompleted && !rxPairIsNewer(header->sequenceId, pairCache.lastCompleted)) {
++                if (header->sequenceId == pairCache.lastCompleted) {
++                    rxDiag.duplicate++;
++                    rxTrace('D', header->sequenceId, RX_PART_SYNC);
++                } else {
++                    rxDiag.late++;
++                    rxTrace('L', header->sequenceId, RX_PART_SYNC);
++                }
++                break;
++            }
++            rxDiag.superseded += rxPairCommit(&pairCache, header->sequenceId);
++#endif
+             ptpClock->sync_receive_time.seconds = time->seconds;
+             ptpClock->sync_receive_time.nanoseconds = 
+                 time->nanoseconds;
+@@ -676,7 +902,13 @@
+                          &ptpClock->sync_receive_time,
+                          &ptpClock->ofm_filt,rtOpts,
+                          ptpClock,&correctionField);
++#if defined(__WIN32__)
++                updatePairedClock(rtOpts, ptpClock);
++                rxDiag.oneStep++;
++                rxTrace('1', header->sequenceId, 0);
++#else
+                 updateClock(rtOpts,ptpClock);
++#endif
+                 break;
+             }
+         }
+@@ -741,6 +973,14 @@
+              header->sourcePortIdentity.portNumber);
+         
+         if (isFromCurrentParent) {
++#if defined(__WIN32__)
++            msgUnpackFollowUp(ptpClock->msgIbuf, &ptpClock->msgTmp.follow);
++            toInternalTime(&preciseOriginTimestamp, &ptpClock->msgTmp.follow.preciseOriginTimestamp);
++            integer64_to_internalTime(header->correctionfield, &correctionField);
++            handleRxPair(ptpClock, rtOpts, header->sequenceId, RX_PART_FOLLOW,
++                         &preciseOriginTimestamp, &correctionField);
++            break;
++#else
+             if (ptpClock->waitingForFollow)	{
+                 if ((ptpClock->recvSyncSequenceId == 
+                      header->sequenceId)) {
+@@ -759,12 +999,15 @@
+                              &correctionField);
+                     updateClock(rtOpts,ptpClock);
+                     break;	 		
+-                } else 
++                } else {
+                     DBGV("SequenceID doesn't match with "
+                          "last Sync message \n");
+-            } else 
++                }
++            } else {
+                 DBGV("Slave was not waiting a follow up "
+                      "message \n");
++            }
++#endif
+         } else 
+             DBGV("Follow up message is not from current parent \n");
+ 
+diff --git a/Source/Applications/ptpd/src/ptpd.c b/Source/Applications/ptpd/src/ptpd.c
+--- a/Source/Applications/ptpd/src/ptpd.c
++++ b/Source/Applications/ptpd/src/ptpd.c
+@@ -53,6 +53,9 @@
+ {
+     Integer16 ret;
+ 
++#if defined(__WIN32__)
++    initializeTimeWin32();
++#endif
+     /* initialize run-time options to default values */
+     rtOpts.announceInterval = DEFAULT_ANNOUNCE_INTERVAL;
+     rtOpts.syncInterval = DEFAULT_SYNC_INTERVAL;
+@@ -90,6 +93,9 @@
+     if (!(ptpClock = ptpdStartup(argc, argv, &ret, &rtOpts)))
+         return ret;
+ 
++#if defined(__WIN32__)
++    reportTimeWin32();
++#endif
+     /* do the protocol engine */
+     protocol(&rtOpts, ptpClock);
+     /* forever loop.. */
+diff --git a/Source/Applications/ptpd/src/rx_pair_cache.h b/Source/Applications/ptpd/src/rx_pair_cache.h
+new file mode 100644
+--- /dev/null
++++ b/Source/Applications/ptpd/src/rx_pair_cache.h
+@@ -0,0 +1,132 @@
++/* Bounded PTPv2 two-step matching cache for Windows.
++ * Caller validates parent, domain, and message lengths before submission.
++ * TimeInternal must be defined by the including client. */
++#ifndef PTPD_RX_PAIR_CACHE_H
++#define PTPD_RX_PAIR_CACHE_H
++#include <stdint.h>
++#include <string.h>
++
++#define RX_PAIR_CAPACITY 8
++#define RX_PAIR_MAX_AGE_MS 4000ULL
++enum RxPairPart { RX_PART_SYNC = 1, RX_PART_FOLLOW = 2 };
++enum RxPairStatus { RX_PAIR_STORED, RX_PAIR_COMPLETE, RX_PAIR_DUPLICATE, RX_PAIR_LATE };
++
++typedef struct {
++    uint64_t created;
++    uint16_t seq;
++    unsigned parts;
++    TimeInternal syncReceive, syncCorrection, followOrigin, followCorrection;
++} RxPairSlot;
++
++typedef struct {
++    RxPairSlot slot[RX_PAIR_CAPACITY];
++    uint16_t lastCompleted;
++    unsigned hasCompleted;
++} RxPairCache;
++
++typedef struct {
++    enum RxPairStatus status;
++    unsigned expired, evicted, superseded, reordered;
++    RxPairSlot pair;
++} RxPairResult;
++
++static void rxPairCacheReset(RxPairCache *cache)
++{
++    memset(cache, 0, sizeof(*cache));
++}
++
++/* RFC-style serial arithmetic: 65535 -> 0 is forward, duplicates and
++ * sequences one half-space behind are not. Reset after loss/master change. */
++static int rxPairIsNewer(uint16_t seq, uint16_t previous)
++{
++    uint16_t distance = (uint16_t)(seq - previous);
++    return distance != 0 && distance < 0x8000U;
++}
++
++static unsigned rxPairExpire(RxPairCache *cache, uint64_t now)
++{
++    unsigned i, expired = 0;
++    for (i = 0; i < RX_PAIR_CAPACITY; i++) {
++        RxPairSlot *s = &cache->slot[i];
++        if (s->parts && now - s->created >= RX_PAIR_MAX_AGE_MS) {
++            s->parts = 0;
++            expired++;
++        }
++    }
++    return expired;
++}
++
++static unsigned rxPairPending(const RxPairCache *cache)
++{
++    unsigned i, pending = 0;
++    for (i = 0; i < RX_PAIR_CAPACITY; i++)
++        if (cache->slot[i].parts) pending++;
++    return pending;
++}
++
++static unsigned rxPairCommit(RxPairCache *cache, uint16_t seq)
++{
++    unsigned i, superseded = 0;
++    cache->hasCompleted = 1;
++    cache->lastCompleted = seq;
++    for (i = 0; i < RX_PAIR_CAPACITY; i++) {
++        RxPairSlot *s = &cache->slot[i];
++        if (s->parts && !rxPairIsNewer(s->seq, seq)) {
++            s->parts = 0;
++            superseded++;
++        }
++    }
++    return superseded;
++}
++
++static RxPairResult rxPairSubmit(RxPairCache *cache, uint16_t seq,
++    enum RxPairPart part, const TimeInternal *stamp,
++    const TimeInternal *correction, uint64_t now)
++{
++    RxPairResult result;
++    unsigned i;
++    RxPairSlot *s = 0, *empty = 0, *oldest = 0;
++    memset(&result, 0, sizeof(result));
++    result.expired = rxPairExpire(cache, now);
++    if (cache->hasCompleted && !rxPairIsNewer(seq, cache->lastCompleted)) {
++        result.status = seq == cache->lastCompleted ? RX_PAIR_DUPLICATE : RX_PAIR_LATE;
++        return result;
++    }
++    for (i = 0; i < RX_PAIR_CAPACITY; i++) {
++        RxPairSlot *candidate = &cache->slot[i];
++        if (candidate->parts && candidate->seq == seq) { s = candidate; break; }
++        if (!candidate->parts) { if (!empty) empty = candidate; }
++        else if (!oldest || candidate->created < oldest->created) oldest = candidate;
++    }
++    if (!s) {
++        s = empty ? empty : oldest;
++        if (!empty) result.evicted = 1;
++        memset(s, 0, sizeof(*s));
++        s->seq = seq;
++        s->created = now;
++    }
++    if (s->parts & (unsigned)part) {
++        result.status = RX_PAIR_DUPLICATE;
++        return result;
++    }
++    if (part == RX_PART_SYNC) {
++        s->syncReceive = *stamp;
++        s->syncCorrection = *correction;
++        result.reordered = (s->parts & RX_PART_FOLLOW) != 0;
++    } else {
++        s->followOrigin = *stamp;
++        s->followCorrection = *correction;
++    }
++    s->parts |= (unsigned)part;
++    if (s->parts != (RX_PART_SYNC | RX_PART_FOLLOW)) {
++        result.status = RX_PAIR_STORED;
++        return result;
++    }
++    result.pair = *s;
++    result.status = RX_PAIR_COMPLETE;
++    s->parts = 0;
++    /* Never apply an older pair after a newer completed update. */
++    result.superseded = rxPairCommit(cache, seq);
++    return result;
++}
++#endif

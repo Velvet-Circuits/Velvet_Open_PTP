@@ -1,0 +1,253 @@
+{
+  "repository": "https://github.com/GridProtectionAlliance/PTPSync.git",
+  "commit": "6b5b58dcaf363da5ac5a27731696905c38e4be6d",
+  "tag": "v1.1.2",
+  "patch_sha256": "831d3be2fbdae3c40fb50bb8bf3c943cdd84c8ceff51a636fe5ae9c9c4c59c53",
+  "files": [
+    {
+      "path": ".gitattributes",
+      "git_blob_sha1": "0a2cec4b8a98391c5d0d6850f4af99b95a801789",
+      "size": 176
+    },
+    {
+      "path": ".gitignore",
+      "git_blob_sha1": "3e759b75bf455ac809d0987d369aab89137b5689",
+      "size": 5582
+    },
+    {
+      "path": "LICENSE",
+      "git_blob_sha1": "a1bc552c4b68cf9192bd6a52dc77609dc6d25392",
+      "size": 1092
+    },
+    {
+      "path": "NOTICE.txt",
+      "git_blob_sha1": "eb9e0a3fda6050eceb570c7c3b092a0364708a62",
+      "size": 2383
+    },
+    {
+      "path": "README.md",
+      "git_blob_sha1": "f20f38f15205cb6df503f159289d809d56c9fc0d",
+      "size": 14270
+    },
+    {
+      "path": "SECURITY.md",
+      "git_blob_sha1": "b66ecd956d4d639c9787358a1bdf1816108790c0",
+      "size": 2150
+    },
+    {
+      "path": "Source/Applications/ptpd/COPYRIGHT",
+      "git_blob_sha1": "7c5dcffa4985142e298035419424944b62f337c1",
+      "size": 1510
+    },
+    {
+      "path": "Source/Applications/ptpd/ChangeLog",
+      "git_blob_sha1": "5c51e22ba98548ef09bd10dbe934994aa8a7ac05",
+      "size": 827
+    },
+    {
+      "path": "Source/Applications/ptpd/INSTALL",
+      "git_blob_sha1": "07a670067b18f42eb88f0049632db30942329eae",
+      "size": 910
+    },
+    {
+      "path": "Source/Applications/ptpd/Makefile",
+      "git_blob_sha1": "510a0101fcaf496433dc71c72937f297e351bd73",
+      "size": 443
+    },
+    {
+      "path": "Source/Applications/ptpd/README",
+      "git_blob_sha1": "8c8a6f94b3934fa599fb6e936c61c6a1fe849a3f",
+      "size": 1396
+    },
+    {
+      "path": "Source/Applications/ptpd/RELEASE_NOTES",
+      "git_blob_sha1": "6109b60e1388444127a5b406336f11a69d6f8db1",
+      "size": 860
+    },
+    {
+      "path": "Source/Applications/ptpd/projects/ptpd-codeblocks/ptpd-codeblocks.cbp",
+      "git_blob_sha1": "ad48fb0e94152adef0062a9d28c13c68f6738a44",
+      "size": 3534
+    },
+    {
+      "path": "Source/Applications/ptpd/projects/ptpd-msvc/ptpd-msvc.sln",
+      "git_blob_sha1": "3f361e885668aa67b0a8813237eb149992a98ba7",
+      "size": 2327
+    },
+    {
+      "path": "Source/Applications/ptpd/projects/ptpd-msvc/ptpd-msvc.vcxproj",
+      "git_blob_sha1": "a92ace8a31a2bf3e695dc014c57d631eba6f9ff7",
+      "size": 18803
+    },
+    {
+      "path": "Source/Applications/ptpd/projects/ptpd-msvc/ptpd-msvc.vcxproj.filters",
+      "git_blob_sha1": "1f9c7e7731d39fa62ed03ada50c59eb5cddd4e3a",
+      "size": 3340
+    },
+    {
+      "path": "Source/Applications/ptpd/projects/ptpd-msvc/winpcap.props",
+      "git_blob_sha1": "2f7b362bea2c20e0ccca1d89f5763e1dd8f9714a",
+      "size": 869
+    },
+    {
+      "path": "Source/Applications/ptpd/src/Doxyfile",
+      "git_blob_sha1": "94c851554b102d7b9d58b6b63f1736b057812f15",
+      "size": 63438
+    },
+    {
+      "path": "Source/Applications/ptpd/src/Makefile",
+      "git_blob_sha1": "ab79a007dcca5c7160040aa2ced4c05a191a8516",
+      "size": 754
+    },
+    {
+      "path": "Source/Applications/ptpd/src/arith.c",
+      "git_blob_sha1": "1888bbcf7489f5c8162d62e13a904a5a50abe86d",
+      "size": 6147
+    },
+    {
+      "path": "Source/Applications/ptpd/src/bmc.c",
+      "git_blob_sha1": "1aa55b35d3f13b66212d4d2189bdb8dae60c871c",
+      "size": 15734
+    },
+    {
+      "path": "Source/Applications/ptpd/src/constants.h",
+      "git_blob_sha1": "b138d4d0d43f3cd961fccb326ed03e93df810ee4",
+      "size": 4148
+    },
+    {
+      "path": "Source/Applications/ptpd/src/datatypes.h",
+      "git_blob_sha1": "f492d5ac0ecd1a668a3da39ba472101427e343ea",
+      "size": 9714
+    },
+    {
+      "path": "Source/Applications/ptpd/src/dep/constants_dep.h",
+      "git_blob_sha1": "a0563733cde6e75c53bb445425a985c7083800bf",
+      "size": 2255
+    },
+    {
+      "path": "Source/Applications/ptpd/src/dep/constants_win32.h",
+      "git_blob_sha1": "21d966589658c2ac42b0fa4d931ed1da7351d1c0",
+      "size": 1970
+    },
+    {
+      "path": "Source/Applications/ptpd/src/dep/datatypes_dep.h",
+      "git_blob_sha1": "5b2769c3f5297b8b751cfd7e382aea0eebb90256",
+      "size": 1742
+    },
+    {
+      "path": "Source/Applications/ptpd/src/dep/freegetopt/ChangeLog",
+      "git_blob_sha1": "1801ec1af6eb74611fc6b447353f3c4eaaa41024",
+      "size": 1036
+    },
+    {
+      "path": "Source/Applications/ptpd/src/dep/freegetopt/LICENSE",
+      "git_blob_sha1": "99efb421aa6e679ed7467b1b5d6a82743d48ed5c",
+      "size": 1528
+    },
+    {
+      "path": "Source/Applications/ptpd/src/dep/freegetopt/Makefile",
+      "git_blob_sha1": "54bbed7c563b96117c410c470c2879d58a893502",
+      "size": 603
+    },
+    {
+      "path": "Source/Applications/ptpd/src/dep/freegetopt/README",
+      "git_blob_sha1": "f8e9350c46de953180facca733da56f65c847ed5",
+      "size": 1840
+    },
+    {
+      "path": "Source/Applications/ptpd/src/dep/freegetopt/getopt.c",
+      "git_blob_sha1": "7ef9a6838d7a000360de4526e835a09cd8e76db7",
+      "size": 6463
+    },
+    {
+      "path": "Source/Applications/ptpd/src/dep/freegetopt/getopt.h",
+      "git_blob_sha1": "0b78650ac7ac643f40ffa2df6f02c76d2ae91593",
+      "size": 2075
+    },
+    {
+      "path": "Source/Applications/ptpd/src/dep/freegetopt/test.c",
+      "git_blob_sha1": "ffb25a7538e0adf574465413210591f04923ceb2",
+      "size": 5393
+    },
+    {
+      "path": "Source/Applications/ptpd/src/dep/msg.c",
+      "git_blob_sha1": "ec4df0f22811a48291c5fdb6920b789ad51fd498",
+      "size": 25367
+    },
+    {
+      "path": "Source/Applications/ptpd/src/dep/net.c",
+      "git_blob_sha1": "927c97ae06acbe9919a14f9abd5d62be14c7c690",
+      "size": 28224
+    },
+    {
+      "path": "Source/Applications/ptpd/src/dep/net_win32.c",
+      "git_blob_sha1": "add7e3fb0579cc5f2150b80849e3cc86671e326c",
+      "size": 10978
+    },
+    {
+      "path": "Source/Applications/ptpd/src/dep/ptpd_dep.h",
+      "git_blob_sha1": "8edbe39d08c3f8d6aa4a508dcb3d351815872479",
+      "size": 6859
+    },
+    {
+      "path": "Source/Applications/ptpd/src/dep/servo.c",
+      "git_blob_sha1": "0985e72abfe441383b19813004e0ebe15910c77c",
+      "size": 13028
+    },
+    {
+      "path": "Source/Applications/ptpd/src/dep/startup.c",
+      "git_blob_sha1": "14650810363761dd35623a38df27c407574a859d",
+      "size": 12095
+    },
+    {
+      "path": "Source/Applications/ptpd/src/dep/sys.c",
+      "git_blob_sha1": "ee3186a128ca9da657639d18facc0f4f548ff19f",
+      "size": 8302
+    },
+    {
+      "path": "Source/Applications/ptpd/src/dep/sys_win32.c",
+      "git_blob_sha1": "529f444a520ed328775b4847b6bd438c9f0942f2",
+      "size": 5633
+    },
+    {
+      "path": "Source/Applications/ptpd/src/dep/timer.c",
+      "git_blob_sha1": "799b08ad2cd107aecdd0be15449a563951552bfe",
+      "size": 3376
+    },
+    {
+      "path": "Source/Applications/ptpd/src/display.c",
+      "git_blob_sha1": "b81ccd2a1f5854be75175a375ff0c6e8f5ddb1ec",
+      "size": 15844
+    },
+    {
+      "path": "Source/Applications/ptpd/src/protocol.c",
+      "git_blob_sha1": "398f2ee934a5da5e38e6f74b2941d6784183d573",
+      "size": 49938
+    },
+    {
+      "path": "Source/Applications/ptpd/src/ptpd.c",
+      "git_blob_sha1": "feecc2b61fc9dbf93974f4cc059742f851783f4a",
+      "size": 3830
+    },
+    {
+      "path": "Source/Applications/ptpd/src/ptpd.h",
+      "git_blob_sha1": "3ffddd3f4d83c57c664736252d0a82d3294794b8",
+      "size": 4400
+    },
+    {
+      "path": "Source/Applications/ptpd/src/ptpd2.8",
+      "git_blob_sha1": "6c5b9e709cbb07060f54a9a8cfd13bfe848ef348",
+      "size": 2790
+    },
+    {
+      "path": "Source/Applications/ptpd/tools/filter_response.m",
+      "git_blob_sha1": "511afc011ba8f088902ef553f22b1a910301d61e",
+      "size": 478
+    },
+    {
+      "path": "Source/Applications/ptpd/tools/offset_stats.m",
+      "git_blob_sha1": "18f175079040f16b6543ea1028de161df302a59e",
+      "size": 1987
+    }
+  ]
+}

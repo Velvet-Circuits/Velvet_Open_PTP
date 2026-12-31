@@ -1,0 +1,53 @@
+# Velvet Open PTP — Windows client
+
+**0.1.0 development preview.** A native Windows PTPv2 client built from the PTPSync/ptpd engine, with the cumulative Velvet Circuits fixes and diagnostics. It is a standalone console client, not the PTPSync Windows service or its management application.
+
+## Features and scope
+
+- UDP/IPv4, E2E, slave-only launcher with configurable adapter GUID and PTP domain (default 10, matching the Velvet Linux Grandmaster).
+- Signed time arithmetic and E2E path-delay validation; correct signed ppb-to-Windows clock adjustment and release on normal shutdown.
+- Bounded Sync/Follow_Up cache, including reversed arrival order, sequence rollover, duplicate rejection and parent/state changes. Clock steps invalidate cached receive timestamps.
+- Nonblocking Winsock sockets, cleanup of unsuccessful initialization, bounded 200 ms receive waits, monotonic timers, 2 s initialization retries, and multicast rejoin in LISTENING after the larger of 30 seconds or the announce timeout. The earlier fixed 15 s Sync watchdog from the lab build is intentionally not carried forward: high-interval PTP profiles must not trigger premature recovery. An Announce-without-Sync watchdog is future work.
+- CSV status, flushed diagnostic logging (`RXDIAG`), precise UTC API selection (`TSCLOCK`) and read-only timestamp capability reports (`TSCAP`).
+- **Software timestamps only**: the event receive timestamp is sampled in user space before `recvfrom`. The capability probe does not enable NIC timestamps or prove timing accuracy. Hardware timestamping, PCAP validation and full PTP profile conformance remain future work.
+
+## Build from source
+
+Requirements: Windows, Python 3.10+, Git, Visual Studio 2022 Build Tools with MSVC C++ x86/x64 and a Windows SDK with timestamp capability declarations (10.0.19041 or newer). From the repository:
+
+```powershell
+cd windows-client
+python build.py --arch both
+```
+
+The build fetches the exact upstream PTPSync v1.1.2 commit `6b5b58dcaf363da5ac5a27731696905c38e4be6d`, verifies each required Git blob and the patch SHA-256, applies the patch with `git apply --check` first, and builds both x64 and Win32. For offline work supply `--source C:\path\to\pristine\PTPSync`; unchanged raw bytes are required (`core.autocrlf=false`). Each invocation creates a separate build directory and never overwrites an earlier package. A compiler build is reproducible in source/configuration, not necessarily bit-for-bit across SDK/toolchain versions.
+
+Six regression suites run before packaging: signed delay arithmetic and E2E, mocked clock adjustment and UTC API selection, ephemeral UDP loopback, pair-cache replay, actual pair handlers, and actual protocol recovery state machine. They do not run the live PTP engine, alter the system clock, or change network configuration. The package includes `ptpd.exe`, launcher, notices, build provenance, SHA-256 and test reports. Extract the ZIP to a directory before running.
+
+## Run (Windows PowerShell 5.1 or later)
+
+Identify the interface on the target PC:
+
+```powershell
+Get-NetAdapter | Select-Object Name, InterfaceDescription, InterfaceGuid, Status
+```
+
+Use the GUID of the correct adapter (replace the example GUID). By default the launcher **does not discipline the clock**:
+
+```powershell
+.\Start-VelvetPTP.ps1 -InterfaceGuid '{00000000-0000-0000-0000-000000000001}' -Domain 10
+```
+
+For active synchronization, open an elevated Windows PowerShell, explicitly stop any existing conflicting clock discipline, and add `-AdjustClock`. The launcher refuses active adjustment while W32Time is running; it will never stop it automatically. It also refuses another ptpd instance or existing UDP 319/320 listeners by default. `-AllowSharedPorts` permits an intentional coexistence experiment (e.g. Dante), but port sharing can impair delivery; it does not stop any process. Use `-LegacyTimestamp` for an A/B software-clock timestamp test. The launcher passes `-x` to avoid stepping offsets of one second or more; align the initial time separately if needed.
+
+Use Ctrl+C for normal shutdown. If the process is killed or crashes, the last Windows clock-frequency correction may remain active; verify clock adjustment ownership before restarting. Logs are retained in `logs/` and contain local interface information; do not share raw logs publicly without review.
+
+## Validation and contribution history
+
+Upstream independent PRs: [#6 signed arithmetic](https://github.com/GridProtectionAlliance/PTPSync/pull/6), [#7 E2E validation](https://github.com/GridProtectionAlliance/PTPSync/pull/7), [#8 two-step pairing](https://github.com/GridProtectionAlliance/PTPSync/pull/8), [#9 network recovery](https://github.com/GridProtectionAlliance/PTPSync/pull/9). This component also retains the lab v0.6 clock-frequency correction, safe startup/shutdown, log flushing and read-only timestamp diagnostics. These are development changes, not an upstream release or endorsement.
+
+Before production use: validate power cycling/loss of the Grandmaster and physical link on a controlled host; check recovery, offsets, frequency correction and completeness of logs for at least 48 hours; compare against an independent timestamp reference. Client-reported offsets alone are not proof of absolute clock accuracy.
+
+## License
+
+The build tooling, launcher and original Velvet contributions are MIT-licensed. The fetched engine and derivative sources retain their respective upstream notices and licenses (PTPSync MIT, ptpd BSD-style and freegetopt's own license); see the repository's `THIRD_PARTY.md`. The upstream sources are fetched rather than vendored in full, and the redistribution ZIP includes the applicable notice files.

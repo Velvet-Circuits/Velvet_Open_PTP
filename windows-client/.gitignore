@@ -1,0 +1,8 @@
+build/
+logs/
+*.log
+*.exe
+*.obj
+*.pdb
+*.zip
+__pycache__/
