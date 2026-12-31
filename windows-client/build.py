@@ -11,7 +11,7 @@ import zipfile
 
 HERE = Path(__file__).resolve().parent
 REL = Path('Source/Applications/ptpd/src')
-VERSION = '0.1.0-preview'
+VERSION = '0.1.1-preview'
 ENGINE_FILES = ('arith.c', 'bmc.c', 'dep/freegetopt/getopt.c', 'dep/msg.c',
                 'dep/net.c', 'dep/net_win32.c', 'dep/servo.c', 'dep/startup.c',
                 'dep/sys.c', 'dep/sys_win32.c', 'dep/timer.c', 'display.c',
@@ -120,6 +120,13 @@ def build_arch(work, target, manifest, arch):
         z.write(HERE/'client.patch','source/client.patch')
         z.write(HERE/'upstream.json','source/upstream.json')
         z.write(HERE.parent/'LICENSE','licenses/Velvet-LICENSE.txt')
+        # Explicit source allowlist: never include local data, tokens, logs or node_modules.
+        web = HERE/'web'
+        for name in ('package.json','README.md','server.mjs','manager.mjs','telemetry.mjs',
+                     'Inspect-Windows.ps1','Run-Engine.ps1','EngineSupervisor.cs',
+                     'public/index.html','public/style.css','public/app.js',
+                     'test/management.test.mjs','test/native-supervisor.test.mjs','test/native-supervisor.ps1'):
+            z.write(web/name,'web/'+name)
         for path, dest in LICENSE_FILES.items(): z.write(target/path,'licenses/'+dest)
         z.writestr('SHA256.txt',digest+'  ptpd.exe\n')
         z.writestr('build-info.json',json.dumps({'version':VERSION,'architecture':arch,
@@ -137,6 +144,8 @@ if __name__ == '__main__':
     parser.add_argument('--out',type=Path,default=HERE/'build',help='Parent for a new build directory.')
     args = parser.parse_args()
     require(os.name == 'nt','Build requires Windows/MSVC')
+    # Native-console regression uses a deliberately harmless probe, never ptpd.
+    command(['node','--test'], cwd=HERE/'web')
     args.out.mkdir(parents=True,exist_ok=True)
     work = Path(tempfile.mkdtemp(prefix='velvet-ptp-',dir=args.out.resolve()))
     target, manifest = prepare(work,args.source.resolve() if args.source else None)
