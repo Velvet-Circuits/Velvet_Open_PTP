@@ -1,10 +1,13 @@
-import { phcPlotPoints } from './chart-model.js';
+import { rollingWindow, windowedPoints, axisScale, axisLabel } from './chart-model.js';
 const $ = id => document.getElementById(id);
 const dash = '—';
 const present = value => value === null || value === undefined || value === '' ? dash : String(value);
 const number = (value, decimals = 2, suffix = '') => typeof value === 'number' && Number.isFinite(value) ? `${value.toFixed(decimals)}${suffix}` : dash;
 const yesNo = (value, known = true) => known ? (value ? 'Yes' : 'No') : dash;
 let lastSnapshot = null, history = [], phcHistory = [], busy = false;
+let historyMinutes = 10, pollIntervalMs = 10000;
+try { if (localStorage.getItem('velvet-chart-minutes') === '20') historyMinutes = 20; } catch {}
+$('chart-window').value = String(historyMinutes);
 
 function value(id, text, tone) { const el = $(id); el.textContent = present(text); el.classList.remove('good', 'warn', 'bad'); if (tone) el.classList.add(tone); }
 function fields(id, pairs) {
@@ -56,40 +59,47 @@ function render(snapshot, meta) {
   window.dispatchEvent(new CustomEvent('velvet:status',{detail:{snapshot,stale:old}}));
 }
 
-function chart(id, field, color, unit, secondary = null, nonnegative = false, phcRows = null) {
+function chart(id, field, color, baseUnit, timeWindow, secondary = null, nonnegative = false, phcRows = null) {
   const c = $(id), ctx = c.getContext('2d'), width = c.clientWidth, height = c.clientHeight;
   if (!width || !height) return;
   const dpr = Math.min(window.devicePixelRatio || 1, 2); c.width = width * dpr; c.height = height * dpr; ctx.scale(dpr, dpr);
   const timed = Array.isArray(phcRows);
-  const extract = key => timed ? phcPlotPoints(phcRows, key, nonnegative ? 15000 : 3000) : history.map((p, index) => ({ index, value: p[key] })).filter(p => Number.isFinite(p.value));
+  const extract = key => windowedPoints(timed ? phcRows : history, key,
+    timed ? (nonnegative ? 15000 : 3000) : pollIntervalMs * 1.5 + 5000, timeWindow, !timed);
   const series = [{ points: extract(field), color }, ...(secondary ? [{ points: extract(secondary.field), color: secondary.color }] : [])];
   const points = series.flatMap(s => s.points);
   ctx.font = '11px system-ui'; ctx.fillStyle = '#9a9daf';
-  if (!points.length) { ctx.textAlign = 'center'; ctx.fillText('No measurements available', width / 2, height / 2); return; }
-  const left = 58, right = 12, top = 13, bottom = 23, w = Math.max(1, width - left - right), h = height - top - bottom;
-  const bound = Math.max(1, ...points.map(p => Math.abs(p.value))) * 1.15;
-  const start = timed ? Math.min(...points.map(p => p.time)) : 0;
-  const end = timed ? Math.max(...points.map(p => p.time), Date.parse(history.at(-1)?.timestamp) || 0) : Math.max(1,history.length-1);
-  const xx = p => left + ((timed ? p.time : p.index)-start) / Math.max(1,end-start) * w, yy = v => top + (bound - v) / ((nonnegative ? 1 : 2) * bound) * h;
+  const { bound, unit, factor } = axisScale(points, baseUnit);
+  value(id + '-unit', unit);
+  const { start, end } = timeWindow;
+  const fractions = nonnegative ? [0,.25,.5,.75,1] : [-1,-.5,0,.5,1];
+  const labels = fractions.map(f => axisLabel(bound * f, factor));
+  const left = Math.max(42, ...labels.map(label => ctx.measureText(label).width + 12)), right = 12, top = 13, bottom = 23, w = Math.max(1, width - left - right), h = height - top - bottom;
+  const xx = p => left + (p.time-start) / (end-start) * w, yy = v => top + (bound - v) / ((nonnegative ? 1 : 2) * bound) * h;
   ctx.textAlign = 'right';
-  for (const fraction of nonnegative ? [0,.25,.5,.75,1] : [-1, -.5, 0, .5, 1]) { const y = yy(bound * fraction); ctx.strokeStyle = fraction === 0 ? '#44465b' : '#2b2e3c'; ctx.beginPath(); ctx.moveTo(left, y); ctx.lineTo(width - right, y); ctx.stroke(); ctx.fillText(`${Number((bound * fraction).toPrecision(3))}`, left - 6, y + 3); }
-  for (const s of series) { ctx.strokeStyle = s.color; ctx.fillStyle = s.color; ctx.lineWidth = 1.8; for (let i = 0; i < s.points.length; i++) { const p = s.points[i]; if (i && (timed ? p.connect : s.points[i - 1].index === p.index - 1)) { ctx.beginPath(); ctx.moveTo(xx(s.points[i - 1]), yy(s.points[i - 1].value)); ctx.lineTo(xx(p), yy(p.value)); ctx.stroke(); } else { ctx.beginPath(); ctx.arc(xx(p), yy(p.value), 2, 0, Math.PI * 2); ctx.fill(); } } }
-  ctx.fillStyle = '#9a9daf'; ctx.textAlign = 'left'; ctx.fillText(new Date(timed ? start : history[0].timestamp).toLocaleTimeString(), left, height - 4); ctx.textAlign = 'right'; ctx.fillText(new Date(timed ? end : history.at(-1).timestamp).toLocaleTimeString(), width - right, height - 4);
-  c.setAttribute('aria-label', `${unit} history, ${points.length} measurements`);
+  for (const [i, fraction] of fractions.entries()) { const y = yy(bound * fraction); ctx.strokeStyle = fraction === 0 ? '#44465b' : '#2b2e3c'; ctx.beginPath(); ctx.moveTo(left, y); ctx.lineTo(width - right, y); ctx.stroke(); ctx.fillText(labels[i], left - 6, y + 3); }
+  for (const s of series) { ctx.strokeStyle = s.color; ctx.fillStyle = s.color; ctx.lineWidth = 1.8; for (let i = 0; i < s.points.length; i++) { const p = s.points[i]; if (i && p.connect) { ctx.beginPath(); ctx.moveTo(xx(s.points[i - 1]), yy(s.points[i - 1].value)); ctx.lineTo(xx(p), yy(p.value)); ctx.stroke(); } else { ctx.beginPath(); ctx.arc(xx(p), yy(p.value), 2, 0, Math.PI * 2); ctx.fill(); } } }
+  ctx.fillStyle = '#9a9daf';
+  const ticks = w >= 460 ? [0,.25,.5,.75,1] : w >= 180 ? [0,.5,1] : [0,1];
+  for (const f of ticks) { ctx.textAlign = f === 0 ? 'left' : f === 1 ? 'right' : 'center'; ctx.fillText(new Date(start + (end-start)*f).toLocaleTimeString(), left+w*f, height-4); }
+  if (!points.length) { ctx.textAlign = 'center'; ctx.fillText('No measurements in this window', left+w/2, top+h/2); }
+  c.setAttribute('aria-label', `Last ${historyMinutes} minutes, ${unit}, ${points.length} values`);
 }
-function charts() { chart('ntp-chart', 'ntpLastOffsetUs', '#b7a3ff', 'µs'); const summary = lastSnapshot?.phc?.kind === 'summary' || (!lastSnapshot?.phc && phcHistory.some(x => Number.isFinite(x.phcRmsNs))); value('phc-chart-title', summary ? 'PHC RMS and maximum offset' : 'PHC servo offset'); value('phc-chart-note', summary ? 'Green: RMS · amber: maximum absolute offset. Local servo statistics.' : 'phc2sys servo samples; not a remote client’s offset.'); if (summary) chart('phc-chart', 'phcRmsNs', '#57d6a0', 'ns', { field: 'phcMaxNs', color: '#f6bf66' }, true, phcHistory); else chart('phc-chart', 'phcOffsetNs', '#57d6a0', 'ns', null, false, phcHistory); }
+function charts() { const timeWindow = rollingWindow(history, phcHistory, historyMinutes); chart('ntp-chart', 'ntpLastOffsetUs', '#b7a3ff', 'µs', timeWindow); const summary = lastSnapshot?.phc?.kind === 'summary' || (!lastSnapshot?.phc && phcHistory.some(x => Number.isFinite(x.phcRmsNs))); value('phc-chart-title', summary ? 'PHC RMS and maximum offset' : 'PHC servo offset'); value('phc-chart-note', summary ? 'Green: RMS · amber: maximum absolute offset. Local servo statistics.' : 'phc2sys servo samples; not a remote client\'s offset.'); if (summary) chart('phc-chart', 'phcRmsNs', '#57d6a0', 'ns', timeWindow, { field: 'phcMaxNs', color: '#f6bf66' }, true, phcHistory); else chart('phc-chart', 'phcOffsetNs', '#57d6a0', 'ns', timeWindow, null, false, phcHistory); }
 async function refresh() {
   if (busy) return; busy = true;
   try {
     const [statusResponse, historyResponse] = await Promise.all([fetch('/api/status', { cache: 'no-store', signal: AbortSignal.timeout(6000) }), fetch('/api/history', { cache: 'no-store', signal: AbortSignal.timeout(6000) })]);
     const meta = await statusResponse.json(), samples = await historyResponse.json();
+    pollIntervalMs = Number.isFinite(meta.intervalMs) ? meta.intervalMs : 10000;
     if (meta.snapshot) render(meta.snapshot, meta); else { value('overall', 'WAITING', 'warn'); value('sample-status', meta.lastFailure || 'Waiting for first sample…'); }
     history = Array.isArray(samples.points) ? samples.points : [];
     phcHistory = Array.isArray(samples.phcPoints) ? samples.phcPoints : history.filter(p => p.phcSampledAt).map(p => ({ ...p, timestamp: p.phcSampledAt })); charts();
   } catch { value('overall', 'DISCONNECTED', 'bad'); value('sample-status', 'The dashboard could not reach the monitoring service. Displayed values may be stale.'); window.dispatchEvent(new CustomEvent('velvet:status',{detail:{snapshot:lastSnapshot,stale:true}})); }
   finally { busy = false; }
 }
-$('download').addEventListener('click', () => { if (!lastSnapshot) return; const url = URL.createObjectURL(new Blob([JSON.stringify({ version: '0.3.5', snapshot: lastSnapshot, history, phcHistory }, null, 2)], { type: 'application/json' })); const a = document.createElement('a'); a.href = url; a.download = `velvet-open-ptp-${Date.now()}.json`; a.click(); setTimeout(() => URL.revokeObjectURL(url), 1000); });
+$('download').addEventListener('click', () => { if (!lastSnapshot) return; const url = URL.createObjectURL(new Blob([JSON.stringify({ version: '0.3.6', snapshot: lastSnapshot, history, phcHistory }, null, 2)], { type: 'application/json' })); const a = document.createElement('a'); a.href = url; a.download = `velvet-open-ptp-${Date.now()}.json`; a.click(); setTimeout(() => URL.revokeObjectURL(url), 1000); });
 $('scan-interfaces').addEventListener('click',async()=>{const btn=$('scan-interfaces');btn.disabled=true;value('scan-note','Scanning network interfaces…');try{const res=await fetch('/api/interfaces',{signal:AbortSignal.timeout(15000),cache:'no-store'});const report=await res.json();if(!res.ok)throw Error(report.error);table('interfaces-body',report.interfaces.map(i=>[i.name,i.link,i.phcDevice,i.available?i.hardwareTimestamping?'Supported':'Limited':'Unavailable']),4);value('scan-note','Hardware capabilities only; the active clock interface is not changed.');}catch(e){value('scan-note',e.message||'Scan failed','warn');}finally{btn.disabled=false;}});
+$('chart-window').addEventListener('change', () => { historyMinutes = $('chart-window').value === '20' ? 20 : 10; try { localStorage.setItem('velvet-chart-minutes', String(historyMinutes)); } catch {} charts(); });
 new ResizeObserver(charts).observe($('ntp-chart')); new ResizeObserver(charts).observe($('phc-chart'));
 refresh(); setInterval(refresh, 5000);

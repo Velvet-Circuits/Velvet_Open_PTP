@@ -69,7 +69,7 @@ export class Manager {
   }
   async start(acknowledgements={}) {
     if(this.state!=='stopped'||this.child) throw Error('Engine already running or transitioning');
-    this.state='starting';this.message='Checking Windows clock and PTP ports';this.lastError=null;this.exitCode=null;
+    this.state='starting';this.message='Checking Windows clock and PTP ports';this.lastError=null;this.exitCode=null;this.launchRefused=false;
     try {
       await fs.access(this.engine); const c=checkPreflight(this.config,await this.refresh(),acknowledgements);
       this.log=path.join(this.dataDir,'logs',`velvet-ptp-${new Date().toISOString().replace(/[:.]/g,'-')}-${randomUUID().slice(0,8)}.log`);
@@ -78,14 +78,16 @@ export class Manager {
       parseLines(child.stdout,line=>this.onSupervisor(line));
       parseLines(child.stderr,line=>{this.lastError=line.slice(0,1000);this.telemetry.ingest('[supervisor] '+line);});
       child.stdin.on('error',()=>{this.message='Control pipe is unavailable; verify the native process';});
-      child.on('error',e=>{this.lastError=e.message;});
+      // A failed OS spawn cannot have launched PowerShell or its native child.
+      child.on('error',e=>{this.lastError=e.message;if(child.pid===undefined&&!this.pid)this.launchRefused=true;});
       child.on('close',code=>{void this.onClose(child,code);});
       return this.snapshot();
-    } catch(e) {this.state='stopped';this.message='Start refused';this.lastError=e.message;throw e;}
+    } catch(e) {this.state=this.child?'uncertain':'stopped';this.message=this.child?'Supervisor launch uncertain; verify ptpd before restarting':'Start refused';this.lastError=e.message;throw e;}
   }
   onSupervisor(line) {
     let m;
-    if((m=/^STARTED ([1-9]\d*)$/.exec(line))) {this.pid=Number(m[1]);this.startedAt=this.clock();this.state='running';this.message='Engine running';}
+    if((m=/^STARTED ([1-9]\d*)$/.exec(line))) {this.launchRefused=false;this.pid=Number(m[1]);this.startedAt=this.clock();this.state='running';this.message='Engine running';}
+    else if(line==='NOT_STARTED'&&!this.pid) {this.launchRefused=true;this.message='Supervisor confirmed pre-launch failure';}
     else if(line==='STOP_SENT') {this.state='stopping';this.message='Ctrl+C delivered; waiting for engine exit';}
     else if(line==='STOP_TIMEOUT'||line.startsWith('STOP_ERROR ')) {this.state='running';this.message='Graceful stop not confirmed; engine was not forcibly terminated';this.lastError=line;}
     else if((m=/^EXIT (\d+)$/.exec(line))) {this.exitCode=Number(m[1]);this.message='Native engine exited';}
@@ -94,9 +96,10 @@ export class Manager {
   async onClose(child,code) {
     await this.pollLog().catch(()=>{});
     if(this.child!==child)return;
-    // If the supervisor disappears after launching but without confirming the engine exit,
-    // keep the state uncertain. Never launch a replacement or issue a forced kill.
-    const confirmed=this.exitCode!==null||this.pid===null;
+    // Missing STARTED is not evidence that CreateProcess failed: its acknowledgement
+    // could have been lost. Only explicit native exit or confirmed pre-launch failure
+    // permits clearing the management lock and starting again.
+    const confirmed=this.exitCode!==null||(this.launchRefused===true&&this.pid===null);
     this.state=confirmed?'stopped':'uncertain';this.message=confirmed?'Engine stopped':'Supervisor exited without engine-exit confirmation; verify ptpd before restarting';this.endedAt=this.clock();
     this.exitCode=confirmed?(this.exitCode??code):null;this.child=null;this.pid=confirmed?null:this.pid;
   }

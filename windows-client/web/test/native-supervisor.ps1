@@ -1,6 +1,10 @@
-param([Parameter(Mandatory=$true)][string]$Directory)
+param([Parameter(Mandatory=$true)][string]$Directory,[switch]$FailBeforeLaunch)
 $ErrorActionPreference='Stop'
 try {
+    if ($FailBeforeLaunch) {
+        Add-Type -Path (Join-Path $PSScriptRoot '..\EngineSupervisor.cs')
+        exit ([Velvet.EngineSupervisor]::Run((Join-Path $Directory 'missing.exe'),'',(Join-Path $Directory 'failed.log')))
+    }
     $probe=Join-Path $Directory 'VelvetConsoleProbe.exe'
     Add-Type -TypeDefinition @'
 using System;

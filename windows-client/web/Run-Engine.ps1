@@ -26,6 +26,10 @@ try {
     $arguments = "-b $guid -g -h -i $Domain -x -D"
     if (-not $AdjustClock) { $arguments += ' -t' }
     Add-Type -Path (Join-Path $PSScriptRoot 'EngineSupervisor.cs')
+} catch { [Console]::WriteLine('NOT_STARTED'); [Console]::Out.Flush(); [Console]::Error.WriteLine($_.Exception.Message); exit 1 }
+# After entry into the native supervisor, a generic exception does not prove that
+# CreateProcess failed. Only the native supervisor may certify NOT_STARTED now.
+try {
     $code = [Velvet.EngineSupervisor]::Run($Engine,$arguments,$Log)
     exit $code
 } catch { [Console]::Error.WriteLine($_.Exception.Message); exit 1 }

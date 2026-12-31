@@ -48,6 +48,37 @@ test('failed graceful stop and uncertain supervisor exit never launch a replacem
  const {manager,child}=await fixture(t);await manager.start();child().stdout.write('STARTED 555\n');manager.requestStop();child().stdout.write('STOP_ERROR private console not verified\n');assert.equal(manager.state,'running');await manager.onClose(child(),1);assert.equal(manager.state,'uncertain');await assert.rejects(manager.start());
 });
 
+test('missing launch acknowledgement remains uncertain even on a zero supervisor exit',async t=>{
+ const {manager,child}=await fixture(t); await manager.start();
+ await manager.onClose(child(),0); assert.equal(manager.state,'uncertain');
+ assert.equal(manager.snapshot().pid,null);assert.equal(manager.snapshot().exitCode,null);
+ await assert.rejects(manager.start());await assert.rejects(manager.save(config));
+ assert.throws(()=>manager.requestStop());
+});
+
+test('explicit pre-launch failure or native exit permits restart',async t=>{
+ const {manager,child}=await fixture(t);await manager.start();
+ child().stdout.write('NOT_STARTED\n');await manager.onClose(child(),1);
+ assert.equal(manager.state,'stopped');assert.equal(manager.snapshot().exitCode,1);
+ await manager.start();child().stdout.write('EXIT 0\n');await manager.onClose(child(),0);
+ assert.equal(manager.state,'stopped');assert.equal(manager.snapshot().exitCode,0);
+});
+
+test('a failed supervisor spawn is safe to retry; a post-launch error is not',async t=>{
+ const {manager,child}=await fixture(t);await manager.start();
+ child().emit('error',new Error('spawn failed'));await manager.onClose(child(),-1);
+ assert.equal(manager.state,'stopped');
+ await manager.start();child().pid=123;child().emit('error',new Error('supervisor error'));
+ await manager.onClose(child(),1);assert.equal(manager.state,'uncertain');
+});
+
+test('a pre-launch marker cannot override an acknowledged native launch',async t=>{
+ const {manager,child}=await fixture(t);await manager.start();
+ child().stdout.write('NOT_STARTED\nSTARTED 555\nNOT_STARTED\n');await manager.onClose(child(),1);
+ assert.equal(manager.state,'uncertain');assert.equal(manager.snapshot().pid,555);
+ await assert.rejects(manager.start());
+});
+
 test('HTTP loopback: read only, token, host and origin validation, malformed JSON, allowed routes',async t=>{
  const {manager}=await fixture(t);const token='a'.repeat(64),server=createServer({manager,token,port:0});await new Promise(r=>server.listen(0,'127.0.0.1',r));t.after(()=>new Promise(r=>server.close(r)));const url=`http://127.0.0.1:${server.address().port}`,headers={'Authorization':`Bearer ${token}`,'Content-Type':'application/json'};
  assert.equal((await fetch(url+'/')).status,200);assert.equal((await fetch(url+'/app.js')).status,200);assert.equal((await fetch(url+'/api/status')).status,200);

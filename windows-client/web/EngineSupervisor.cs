@@ -41,6 +41,11 @@ namespace Velvet {
    } finally { FreeConsole(); }
   }
   public static int Run(string engine, string args, string log) {
+   bool launched=false;
+   try { return RunCore(engine,args,log,ref launched); }
+   catch { if(!launched) Say("NOT_STARTED"); throw; }
+  }
+  static int RunCore(string engine, string args, string log, ref bool launched) {
    engine=Path.GetFullPath(engine); log=Path.GetFullPath(log);
    if (engine.IndexOf('"')>=0) throw new ArgumentException("Engine path contains a quote");
    SA sa=new SA(); sa.size=Marshal.SizeOf(typeof(SA)); sa.inherit=true;
@@ -52,6 +57,7 @@ namespace Velvet {
     if (input==Invalid) throw Failure("Cannot open NUL");
     SI si=new SI(); si.cb=Marshal.SizeOf(typeof(SI)); si.flags=0x101; si.show=0; si.input=input; si.output=output; si.error=output;
     if (!CreateProcess(engine,new StringBuilder("\""+engine+"\" "+args),IntPtr.Zero,IntPtr.Zero,true,0x10,IntPtr.Zero,Path.GetDirectoryName(engine),ref si,out pi)) throw Failure("CreateProcess failed");
+    launched=true;
     CloseHandle(pi.thread); pi.thread=IntPtr.Zero;
    } finally { CloseHandle(output); if(input!=Invalid) CloseHandle(input); }
    try {
