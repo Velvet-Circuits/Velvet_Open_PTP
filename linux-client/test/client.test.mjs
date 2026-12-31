@@ -1,0 +1,58 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {defaults,renderProfile,validateProfile,parsePmc,summarize,parseTimestampCaps,parseSystemServo,statusOf} from '../model.mjs';
+import {createServer} from '../server.mjs';
+import {once} from 'node:events';
+const profile={...defaults,interface:'enp4s0'};
+const pmc=`a-1 seq 0 RESPONSE MANAGEMENT PORT_DATA_SET
+ portState SLAVE
+a-0 seq 1 RESPONSE MANAGEMENT TIME_STATUS_NP
+ gmPresent true
+ gmIdentity b
+ master_offset -840
+a-0 seq 2 RESPONSE MANAGEMENT CURRENT_DATA_SET
+ meanPathDelay 3210
+ stepsRemoved 1
+a-0 seq 3 RESPONSE MANAGEMENT DEFAULT_DATA_SET
+ domainNumber 10
+ clockIdentity a
+a-0 seq 4 RESPONSE MANAGEMENT TIME_PROPERTIES_DATA_SET
+ currentUtcOffset 37
+ currentUtcOffsetValid 1
+ ptpTimescale 1`;
+test('strict client-only profile and isolated sockets',()=>{
+  const text=renderProfile(profile);
+  assert.match(text,/clientOnly 1/);assert.match(text,/domainNumber 10/);assert.match(text,/\[enp4s0\]/);assert.match(text,/uds_ro_address \/run\/velvet-ptp-client\/ptp4lro/);
+  for(const p of [{...profile,interface:'enp4s0\nserverOnly 1'},{...profile,interface:'global'},{...profile,domain:128},{...profile,domain:'10'},{...profile,serverOnly:1}])assert.throws(()=>validateProfile(p));
+});
+test('PMC parses signed offsets and rejects non-client or missing GM',()=>{
+ const s=summarize(parsePmc(pmc));assert.equal(s.offsetNs,-840);assert.equal(s.pathDelayNs,3210);assert.equal(s.grandmaster,'b');assert.equal(s.utcOffset,37);
+ for(const text of [pmc.replace('SLAVE','MASTER'),pmc.replace('gmPresent true','gmPresent false'),''])assert.equal(summarize(parsePmc(text)).offsetNs,null);
+});
+test('hardware precision is not claimed without system servo',()=>{
+ const s=summarize(parsePmc(pmc));
+ assert.equal(statusOf(s,null,'hardware'),'PHC tracking — system unverified');
+ assert.equal(statusOf(s,{offsetNs:10000,servoState:2},'hardware'),'outside target');
+ assert.equal(statusOf(s,{offsetNs:500,servoState:2},'hardware'),'within target (reported)');
+ assert.equal(statusOf(s,null,'software'),'within target (reported)');
+});
+test('timestamping and stale system servo parsing',()=>{
+ const c=parseTimestampCaps('Capabilities:\n hardware-transmit\n hardware-receive\n hardware-raw-clock\nPTP Hardware Clock: 0');
+ assert.equal(c.phc,0);assert.ok(c.hardwareTx&&c.hardwareRx&&c.hardwareRaw);
+ const now=Date.now();const rec=JSON.stringify({MESSAGE:'phc2sys[20]: CLOCK_REALTIME phc offset -700 s2 freq +1600 delay 300',__REALTIME_TIMESTAMP:String(now*1000)});
+ assert.equal(parseSystemServo(rec,now).offsetNs,-700);assert.equal(parseSystemServo(rec,now+11000),null);
+});
+test('local dashboard and validation API using synthetic fixture', async()=>{
+ const snapshot={timestamp:new Date().toISOString(),ptp:summarize(parsePmc(pmc)),systemServo:null,services:[],errors:[],status:'PHC tracking — system unverified'};
+ const server=createServer({collectFn:async()=>snapshot,discoverFn:async()=>[],pollMs:50000});
+ server.listen(0,'127.0.0.1');await once(server,'listening');const addr='http://127.0.0.1:'+server.address().port;
+ try{
+  const page=await fetch(addr);assert.equal(page.status,200);assert.match(await page.text(),/Linux Client/);
+  const status=await (await fetch(addr+'/api/status')).json();assert.equal(status.snapshot.ptp.offsetNs,-840);
+  const csv=await (await fetch(addr+'/api/history.csv')).text();assert.match(csv,/-840/);
+  const post=body=>fetch(addr+'/api/profile/preview',{method:'POST',headers:{origin:addr,'content-type':'application/json'},body:JSON.stringify(body)});
+  assert.equal((await post(profile)).status,200);assert.equal((await post({...profile,domain:-1})).status,400);
+  assert.equal((await fetch(addr+'/api/profile/preview',{method:'POST',headers:{origin:'https://example.com','content-type':'application/json'},body:JSON.stringify(profile)})).status,403);
+  assert.equal((await fetch(addr+'/api/start',{method:'POST'})).status,405);
+ }finally{server.close();server.closeAllConnections();await once(server,'close');}
+});
