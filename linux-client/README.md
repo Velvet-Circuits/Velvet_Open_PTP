@@ -1,4 +1,4 @@
-# Velvet Open PTP Linux Client — v0.2.0 managed development preview
+# Velvet Open PTP Linux Client — v0.2.1 managed development preview
 
 MIT-licensed client dashboard and configuration generator for LinuxPTP. Target: Ubuntu 24.04 and 26.04, initially a single-interface ordinary clock. LinuxPTP and ethtool are separate system dependencies; they are not redistributed. The client can work independently of the Grandmaster and Windows component.
 
@@ -26,6 +26,8 @@ Do not share this token. Enter it in **Managed client → Administration token**
 4. **Enable boot startup** only after successful independent validation. System-clock profiles also refuse boot activation if known NTP clock services remain enabled at boot. **Stop**, **Restart** and **Disable boot startup** are available independently. Stop does not disable boot startup or restore a previous clock value.
 
 The application still supports read-only monitoring without management. Root management is restricted to fixed profile and systemd operations over a local Unix socket; the dashboard never runs as root. No firewall ports are opened. AppArmor restrictions vary across Ubuntu releases: if management telemetry or phc2sys fails, check the engine journal and kernel denial messages; do not disable AppArmor or grant broad permissions. The managed software and hardware clock behavior, socket permissions, AppArmor interoperability and boot sequence require actual Ubuntu validation.
+
+v0.2.1 permits the administration broker's read-only ethtool query to use generic netlink and the IPv4 control socket. It also recognizes the newer ethtool "Hardware timestamp provider index" with the Precise qualifier, as well as the legacy "PTP Hardware Clock" field. A dedicated hardware PTP interface must be up, expose the matching /dev/ptpN device, and not be enslaved to a bridge or bond. A software interface must report both TX and RX software timestamp capability.
 
 ## What this preview does
 

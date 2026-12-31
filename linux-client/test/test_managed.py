@@ -25,6 +25,12 @@ a-0 seq 5 RESPONSE MANAGEMENT TIME_PROPERTIES_DATA_SET
  leap59 0"""
 
 class ManagedTests(unittest.TestCase):
+    def test_new_and_legacy_timestamp_caps(self):
+        output = "Capabilities:\n hardware-transmit\n software-transmit\n hardware-receive\n software-receive\n hardware-raw-clock\nHardware timestamp provider index: 0\nHardware timestamp provider qualifier: Precise (IEEE 1588 quality)\nHardware timestamp source: MAC"
+        self.assertEqual(m.parse_timestamp_caps(output), {"hardware":True,"software":True,"phc":0})
+        self.assertIsNone(m.parse_timestamp_caps(output.replace("Precise","Approx"))["phc"])
+        self.assertEqual(m.parse_timestamp_caps(output.split("Hardware timestamp provider")[0]+"PTP Hardware Clock: 1")["phc"],1)
+        self.assertEqual(m.parse_timestamp_caps("Capabilities:\n software-receive\n software-system-clock\nPTP Hardware Clock: none"), {"hardware":False,"software":False,"phc":None})
     def test_strict_profile(self):
         self.assertIn("clientOnly 1", m.render(P))
         self.assertIn("free_running 1", m.render({**P, "timestamping":"software"},True))

@@ -9,5 +9,7 @@ ProtectSystem=strict
 ProtectHome=yes
 PrivateTmp=yes
 ReadWritePaths=/etc/velvet-ptp-client /etc/systemd/system
-RestrictAddressFamilies=AF_UNIX
+# ethtool -T queries generic netlink and may fall back to an AF_INET
+# control socket for read-only SIOCETHTOOL ioctls.
+RestrictAddressFamilies=AF_UNIX AF_NETLINK AF_INET
 UMask=0077

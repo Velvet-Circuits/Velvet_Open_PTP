@@ -113,18 +113,27 @@ def state():
 def boot_conflicts():
     return [unit for unit in SYSTEM_UNITS if unit_property(unit, "UnitFileState") in ("enabled", "enabled-runtime")]
 
+def parse_timestamp_caps(caps):
+    has = lambda flag: bool(re.search(r"^\s*"+flag+r"(?:\s*\([^\n]*\))?\s*$", caps, re.M))
+    legacy = re.search(r"^\s*PTP Hardware Clock:\s*(\d+)\s*$", caps, re.M)
+    provider = re.search(r"^\s*Hardware timestamp provider index:\s*(\d+)\s*$", caps, re.M)
+    qualifier = re.search(r"^\s*Hardware timestamp provider qualifier:\s*(\S+)", caps, re.M | re.I)
+    phc = int(legacy[1]) if legacy else (int(provider[1]) if provider and qualifier and qualifier[1].lower() == "precise" else None)
+    return {"hardware": has("hardware-transmit") and has("hardware-receive") and has("hardware-raw-clock"), "software": has("software-transmit") and has("software-receive"), "phc": phc}
+
 def check_nic(p):
     iface = pathlib.Path("/sys/class/net") / p["interface"]
     if not iface.is_dir() or (iface / "operstate").read_text().strip() != "up":
         raise ValueError("Selected network interface is not up.")
-    caps = command(["/usr/sbin/ethtool", "-T", p["interface"]]).stdout
-    has = lambda flag: bool(re.search(r"^\s*"+flag+r"(?:\s*\([^\n]*\))?\s*$", caps, re.M))
+    caps = parse_timestamp_caps(command(["/usr/sbin/ethtool", "-T", p["interface"]]).stdout)
     if p["timestamping"] == "hardware":
         if (iface / "master").exists():
             raise ValueError("NIC belongs to a bridge/bond; use a dedicated physical PTP interface.")
-        if not (has("hardware-transmit") and has("hardware-receive") and has("hardware-raw-clock") and re.search(r"^\s*PTP Hardware Clock:\s*\d+\s*$", caps, re.M)):
+        if not caps["hardware"] or caps["phc"] is None:
             raise ValueError("Hardware timestamping and PHC not confirmed.")
-    elif not (has("software-transmit") and has("software-receive")):
+        if not pathlib.Path("/dev/ptp"+str(caps["phc"])).exists():
+            raise ValueError("Reported PHC device /dev/ptp"+str(caps["phc"])+" is unavailable.")
+    elif not caps["software"]:
         raise ValueError("Software timestamping not confirmed.")
 
 def check_start(p):
