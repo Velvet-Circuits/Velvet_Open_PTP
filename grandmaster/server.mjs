@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { settingsFromEnv, collect, discoverInterfaces } from './monitor.mjs';
 import { readJson } from './admin-broker.mjs';
 
-const VERSION = '0.3.1';
+const VERSION = '0.3.2';
 const publicDir = new URL('./public/', import.meta.url);
 const ASSETS = new Map([['/', ['index.html', 'text/html; charset=utf-8']], ['/style.css', ['style.css', 'text/css; charset=utf-8']], ['/app.js', ['app.js', 'text/javascript; charset=utf-8']], ['/admin.js', ['admin.js', 'text/javascript; charset=utf-8']]]);
 

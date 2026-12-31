@@ -1,9 +1,9 @@
-# Velvet Open PTP Grandmaster — v0.3.1 preview
+# Velvet Open PTP Grandmaster — v0.3.2 preview
 
 A web dashboard and optional managed LinuxPTP Grandmaster with a Chrony reference. Monitoring runs as a separate, unprivileged service. There are two installation modes:
 
 - **Adopted**: monitor and manage supported settings on an existing LinuxPTP installation without replacing its clock services. Existing installations remain in this mode after upgrading.
-- **Managed**: fresh-host provisioning or a supported adopted-host migration installs a dedicated service that supervises LinuxPTP and the PHC servo, with a single validated profile managed from the web UI. The mode is a development preview and requires real-hardware validation.
+- **Managed**: fresh-host provisioning or a supported adopted-host migration installs a dedicated service that supervises LinuxPTP and the PHC servo, with a single validated profile managed from the web UI. Profile versions v1 and v2 remain readable; new profiles use v3. The mode is a development preview and requires real-hardware validation.
 
 ## Requirements
 
@@ -67,14 +67,14 @@ After successful independent client/clock validation, enable startup at boot wit
 
 ### Existing-host migration (controlled preview)
 
-Do not use the fresh installer for migration. This preview supports only the specific adopted layout with `ptp-grandmaster.service`, `ptp-grandmaster-phc.service`, `/etc/linuxptp/grandmaster.conf` and `/usr/local/sbin/ptp-grandmaster-init.sh`. Both services must be active and enabled, with their expected single LinuxPTP processes. Unsupported configurations, conflicting services, custom unit drop-ins and unexpected live PTP time properties are refused rather than silently converted. Review the existing initialization script and units first.
+Do not use the fresh installer for migration. This preview supports only the specific adopted layout with `ptp-grandmaster.service`, `ptp-grandmaster-phc.service`, `/etc/linuxptp/grandmaster.conf` and `/usr/local/sbin/ptp-grandmaster-init.sh`. Both services must be active and enabled, with their expected single LinuxPTP processes. Unsupported configurations, conflicting services, custom unit drop-ins and unexpected live PTP time properties are refused rather than silently converted. Unknown PTP option names are reported together where the configuration syntax is valid. Review the existing initialization script and units first.
 
 ```bash
 sudo bash deploy/check-migration.sh
 sudo bash deploy/migrate-adopted-grandmaster.sh --prepare
 ```
 
-Preparation backs up the original profile, both unit files, initialization script and dashboard settings in the root-only `/var/lib/velvet-open-ptp-migration` directory. It compares the original configuration against live read-only management datasets and generates a candidate managed profile, preserving the existing interface, domain, priorities, transport, timing intervals and verified TAI-UTC offset. Chrony remains unchanged. Preparation neither stops clocks nor switches the dashboard to Managed. Review the result before continuing; do not share secrets or raw configuration files publicly.
+Preparation backs up the original profile, both unit files, initialization script and dashboard settings in the root-only `/var/lib/velvet-open-ptp-migration` directory. It compares the original configuration against live read-only management datasets and generates a candidate managed profile, preserving the existing interface, domain, priorities, transport, timing intervals, configured DSCP markings for event and general PTP messages, and verified TAI-UTC offset. Both DSCP values are validated from 0 to 63 (LinuxPTP defaults to 0 if omitted), preserved across subsequent dashboard edits, and not yet editable in the UI. DSCP on actual transmitted IP packets must be independently verified; management datasets do not verify packet markings. Chrony remains unchanged. Preparation neither stops clocks nor switches the dashboard to Managed. Review the result before continuing; do not share secrets or raw configuration files publicly.
 
 Only during an explicitly approved maintenance window on an isolated or otherwise safe network, with client interruption acceptable:
 

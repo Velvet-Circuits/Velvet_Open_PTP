@@ -14,7 +14,8 @@ if(action==='inspect'){
   const v=parseManaged(config);console.log(JSON.stringify({profile:v,clockClass:248,clockAccuracy:'0xFE',timeSource:'NTP (0x50)',utcOffsetValid:true,timeTraceable:false,frequencyTraceable:false},null,2));
 }else if(action==='verify-adopted'){
   const profile=buildMigrationProfile(await readFile(join(dir,'adopted.conf'),'utf8'),await readFile(rest[0],'utf8'));
-  if(profile!==await readFile(join(dir,'managed.conf'),'utf8'))throw Error('Live configuration changed since preparation.');
+  const expected=parseManaged(await readFile(join(dir,'managed.conf'),'utf8'));
+  if(JSON.stringify(parseManaged(profile))!==JSON.stringify(expected))throw Error('Live configuration changed since preparation.');
 }else if(action==='verify-managed'){
   if(!verifyManagedLive(await readFile(join(dir,'managed.conf'),'utf8'),await readFile(rest[0],'utf8')))throw Error('Managed clock does not match migration profile.');
 }else throw Error('Unsupported migration plan action.');

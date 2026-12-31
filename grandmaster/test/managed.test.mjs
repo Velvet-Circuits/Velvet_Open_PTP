@@ -43,7 +43,20 @@ test('migration switches only two dashboard settings and rejects conflicting ove
   const env='VELVET_LISTEN_HOST=127.0.0.1\nVELVET_PTP_CONFIG=/etc/linuxptp/grandmaster.conf\nVELVET_PTP_SERVICE=ptp-grandmaster.service\n# VELVET_PTP_DOMAIN=10\n';
   const switched=switchDashboardEnv(env);assert.match(switched,/VELVET_PTP_CONFIG=\/etc\/linuxptp\/velvet-grandmaster.conf/);assert.match(switched,/VELVET_PTP_SERVICE=velvet-ptp-grandmaster.service/);assert.match(switched,/VELVET_LISTEN_HOST=127.0.0.1/);assert.match(switched,/# VELVET_PTP_DOMAIN=10/);assert.throws(()=>switchDashboardEnv(env+'VELVET_PTP_DOMAIN=10\n'));assert.throws(()=>switchDashboardEnv(env.replace('ptp-grandmaster.service','other.service')));
 });
-test('v0.3.0 managed profiles are still readable; no-op edits do not rewrite them',()=>{const legacy=renderManaged(config,true);assert.deepEqual(parseManaged(legacy),config);assert.equal(editManaged(legacy,{},{}),legacy);assert.match(editManaged(legacy,{priority1:99},{}),/configuration v2/);});
+test('v0.3.0 and v0.3.1 managed profiles remain readable; no-op edits do not rewrite them',()=>{for(const version of [1,2]){const legacy=renderManaged(config,version);assert.deepEqual(parseManaged(legacy),config);assert.equal(editManaged(legacy,{},{}),legacy);assert.match(editManaged(legacy,{priority1:99},{}),/configuration v3/);}});
+test('adopted migration preserves both DSCP markings including subsequent UI edits',()=>{
+  const withQos=adopted.replace('ignore_transport_specific 1','ignore_transport_specific 1\ndscp_event 46\ndscp_general 34');
+  const migrated=buildMigrationProfile(withQos,management(config));
+  assert.match(migrated,/dscp_event 46\ndscp_general 34/);
+  const p=parseManaged(editManaged(migrated,{priority1:99},{}));assert.equal(p.dscpEvent,46);assert.equal(p.dscpGeneral,34);assert.equal(p.priority1,99);
+  assert.throws(()=>buildMigrationProfile(withQos.replace('dscp_event 46','dscp_event 64'),management(config)),/Invalid dscp_event/);
+  assert.throws(()=>buildMigrationProfile(withQos.replace('dscp_general 34','dscp_general -1'),management(config)),/Invalid dscp_general/);
+  assert.throws(()=>renderManaged(p,2),/cannot preserve DSCP/);
+  assert.throws(()=>editManaged(migrated,{},{dscpEvent:46}),/Unsupported managed profile field/);
+});
+test('migration reports all unsupported option names instead of stopping at the first one',()=>{
+  assert.throws(()=>inspectAdopted(adopted.replace('ignore_transport_specific 1','ignore_transport_specific 1\nunknown1 5\nunknown2 6').replace('serverOnly 1','serverOnly 1\nunknown3 7')),/global: unknown1, global: unknown2, port: unknown3/);
+});
 function lifecycle(){
   const events=[];let phcExit,ptpExit,ready;
   const notified=new Promise(resolve=>{ready=resolve;});
