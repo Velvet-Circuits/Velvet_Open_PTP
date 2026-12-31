@@ -28,7 +28,8 @@ active(){ systemctl is-active --quiet "$1"; }
 phase(){ printf '%s\n' "$1" > "$state/phase.new" && mv -f -- "$state/phase.new" "$state/phase"; }
 root_state(){ [[ -d "$state" && ! -L "$state" && "$(stat -c '%u:%g:%a' "$state")" == 0:0:700 && -f "$state/phase" ]] || fail 'Missing or unsafe migration state.'; }
 read_profile(){ local result; result=$(/usr/bin/node "$plan" inspect "$config") || fail 'Unsupported adopted configuration.'; read -r domain iface <<< "$result"; [[ "$domain" =~ ^[0-9]+$ && "$iface" =~ ^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,14}$ ]] || fail 'Cannot determine adopted profile.'; }
-query(){ /usr/sbin/pmc -u -b 0 -d "$domain" -s /var/run/ptp4lro 'GET DEFAULT_DATA_SET' 'GET PORT_DATA_SET' 'GET PORT_PROPERTIES_NP' 'GET TIME_PROPERTIES_DATA_SET' > "$1"; }
+# Root-only, fixed GET commands. LinuxPTP requires UDS-RW for PORT_PROPERTIES_NP.
+query(){ /usr/sbin/pmc -u -b 0 -d "$domain" -s /var/run/ptp4l 'GET DEFAULT_DATA_SET' 'GET PORT_DATA_SET' 'GET PORT_PROPERTIES_NP' 'GET TIME_PROPERTIES_DATA_SET' > "$1"; }
 verify_adopted_units(){
   local unit pid args
   for f in "$config" "$envfile" "$init" "$units/$old" "$units/$oldphc"; do rootfile "$f" || fail "Unsupported file ownership or mode: $f"; done

@@ -6,7 +6,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {defaultManaged,renderManaged,parseManaged,editManaged,phcArgs,ptpArgs,MANAGED_CONFIG,MANAGED_UNIT} from '../managed-model.mjs';
-import {superviseManaged,phcStartupReady,managedMasterReady,grandmasterSettingsCommand} from '../managed-engine.mjs';
+import {superviseManaged,phcStartupReady,managedMasterReady,managedMasterProblem,managedVerificationArgs,grandmasterSettingsCommand} from '../managed-engine.mjs';
 import {inspectAdopted,buildMigrationProfile,switchDashboardEnv,verifyManagedLive} from '../migration-model.mjs';
 import {createAdminManager} from '../admin-manager.mjs';
 import {parsePhcSamples} from '../monitor.mjs';
@@ -31,6 +31,17 @@ test('live managed readiness validates domain, interface, role, time scale, offs
   const actual=management(config);assert.equal(managedMasterReady(actual,config),true);
   for(const wrong of [actual.replace('domainNumber 10','domainNumber 11'),actual.replace('interface eth0','interface eth1'),actual.replace('portState MASTER','portState LISTENING'),actual.replace('currentUtcOffset 37','currentUtcOffset 0'),actual.replace('ptpTimescale 1','ptpTimescale 0'),actual.replace('delayMechanism 1','delayMechanism 2')])assert.equal(managedMasterReady(wrong,config),false);
   const sample=parsePhcSamples(`${new Date().toISOString()} host node[1]: phc2sys[2]: phc2sys[123.10]: eth0 rms 150 max 500 freq -21000 +/- 10 delay 324 +/- 3`)[0];assert.equal(phcStartupReady(sample,'eth0'),true);assert.equal(phcStartupReady(sample,'eth1'),false);assert.equal(phcStartupReady({...sample,rmsNs:20000},'eth0'),false);
+});
+test('LinuxPTP read-only UDS rejects the port properties GET; root verification uses only fixed GETs on UDS-RW',async()=>{
+  const live=management(config);
+  const denied=live.replace(/aabbcc\.fffe\.ddeeff-1 seq 2 RESPONSE MANAGEMENT PORT_PROPERTIES_NP\n[\s\S]*?(?=aabbcc\.fffe\.ddeeff-0 seq 3)/,'aabbcc.fffe.ddeeff-0 seq 2 RESPONSE MANAGEMENT_ERROR_STATUS \n');
+  assert.equal(managedMasterReady(denied,config),false);
+  assert.match(managedMasterProblem(denied,config),/No PORT_PROPERTIES_NP response/);
+  assert.equal(managedMasterReady(live,config),true);
+  assert.match(managedMasterProblem(live.replace('interface eth0','interface eth1'),config),/interface differs/);
+  assert.deepEqual(managedVerificationArgs(config),['-u','-b','0','-d','10','-s','/var/run/ptp4l','GET DEFAULT_DATA_SET','GET PORT_DATA_SET','GET PORT_PROPERTIES_NP','GET TIME_PROPERTIES_DATA_SET']);
+  const script=await readFile(new URL('../deploy/migrate-adopted-grandmaster.sh',import.meta.url),'utf8');
+  assert.match(script,/query\(\)\{ \/usr\/sbin\/pmc -u -b 0 -d "\$domain" -s \/var\/run\/ptp4l 'GET DEFAULT_DATA_SET' 'GET PORT_DATA_SET' 'GET PORT_PROPERTIES_NP' 'GET TIME_PROPERTIES_DATA_SET'/);
 });
 const adopted='[global]\ndomainNumber 10\npriority1 128\npriority2 128\nclockClass 248\nclockAccuracy 0xFE\nnetwork_transport UDPv4\ndelay_mechanism E2E\ntime_stamping hardware\ntwoStepFlag 1\nptp_minor_version 0\nlogAnnounceInterval 1\nlogSyncInterval 0\nlogMinDelayReqInterval 0\nignore_transport_specific 1\n[eth0]\nserverOnly 1\n';
 test('migration imports the strict NTP-backed adopted profile and preserves transport-specific behavior',()=>{
@@ -84,7 +95,7 @@ test('managed profile edits validate the NIC, use the new domain and roll back t
   await assert.rejects(f.manager.preview({revision:old.revision,profile:{interface:'eth2'}}),/not up/);assert.equal(f.writes.length,0);
   const body={revision:old.revision,profile:{domain:23,interface:'eth1',transport:'L2',delayMechanism:'P2P'}};
   const p=await f.manager.preview(body);assert.ok(p.ptpRestart);assert.equal(p.changes.find(c=>c.field==='domain').after,23);assert.equal(f.writes.length,0);
-  await f.manager.apply({...body,confirm:true});const next=await f.manager.status();assert.equal(next.profile.interface,'eth1');assert.equal(next.profile.domain,23);assert.ok(f.commands.some(([file,args])=>file.endsWith('/pmc')&&args.includes('23')));assert.equal(next.rollbackAvailable,true);
+  await f.manager.apply({...body,confirm:true});const next=await f.manager.status();assert.equal(next.profile.interface,'eth1');assert.equal(next.profile.domain,23);assert.deepEqual(f.commands.find(([file])=>file.endsWith('/pmc'))[1],managedVerificationArgs(parseManaged(f.files.get(MANAGED_CONFIG).text)));assert.equal(next.rollbackAvailable,true);
   await f.manager.rollback({confirm:true,revision:next.revision});assert.equal(f.files.get(MANAGED_CONFIG).text,text);
 });
 test('stopped managed clock can stage configuration without starting or restarting PTP',async()=>{

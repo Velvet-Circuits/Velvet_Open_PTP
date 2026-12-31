@@ -5,7 +5,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { settingsFromEnv, parsePtpConfig, parsePmc, discoverInterfaces } from './monitor.mjs';
 import { PTP_FIELDS, inspectPtp, updatePtp, makeNtpSources, parseManagedNtp, revision } from './admin-model.mjs';
 import { MANAGED_CONFIG,MANAGED_UNIT,PROFILE_FIELDS,parseManaged,editManaged,TRANSPORTS,DELAYS } from './managed-model.mjs';
-import { managedMasterReady } from './managed-engine.mjs';
+import { managedMasterReady,managedVerificationArgs } from './managed-engine.mjs';
 
 const NTP_CONFIG='/etc/chrony/chrony.conf', NTP_FILE='/etc/chrony/sources.d/velvet-open-ptp.sources', BACKUP='/var/lib/velvet-open-ptp-admin/last-backup.json';
 const {dirname,resolve,basename,join}=posix;
@@ -77,13 +77,16 @@ export function createAdminManager({ settings=settingsFromEnv(), command=run, re
     const g=parsePtpConfig(config).global;
     const domain=Number(settings.domainOverride??g.domainNumber), transport=Number(g.transportSpecific??0), socket=settings.socketOverride||g.uds_ro_address;
     if (!Number.isInteger(domain)||domain<0||domain>255||!Number.isInteger(transport)||transport<0||transport>255||typeof socket!=='string'||!socket.startsWith('/')||socket.length>95||['/run/ptp4l','/var/run/ptp4l'].includes(socket)) throw Error('Unsupported PTP management parameters.');
+    // Managed validation is root-only and uses a fixed GET allowlist, including
+    // PORT_PROPERTIES_NP which LinuxPTP refuses on its read-only UDS.
+    const managedProfile=managed?parseManaged(config):null;
     for (let n=0;n<6;n++) {
       const active=await command('/usr/bin/systemctl',['is-active','--quiet',unit],3000);
-      const pmc=await command('/usr/sbin/pmc',['-u','-b','0','-d',String(domain),...(transport?['-t',transport.toString(16)]:[]),'-s',socket,'GET DEFAULT_DATA_SET','GET PORT_DATA_SET',...(managed?['GET PORT_PROPERTIES_NP','GET TIME_PROPERTIES_DATA_SET']:[])],3000);
+      const pmc=await command('/usr/sbin/pmc',managedProfile?managedVerificationArgs(managedProfile):['-u','-b','0','-d',String(domain),...(transport?['-t',transport.toString(16)]:[]),'-s',socket,'GET DEFAULT_DATA_SET','GET PORT_DATA_SET'],3000);
       const datasets=parsePmc(pmc.stdout),ports=(datasets.PORT_DATA_SET||[]).filter(p=>['MASTER','SERVER'].includes(p.fields.portState)&&!p.identity.endsWith('-0'));
       const defaults=datasets.DEFAULT_DATA_SET?.[0]?.fields||{},expected=inspectPtp(config).values;
       const matches=changedKeys.every(key=>key==='priority1'||key==='priority2'?String(expected[key])===defaults[key]:ports.every(p=>String(expected[key])===p.fields[key]));
-      if(active.ok&&pmc.ok&&ports.length&&matches&&(!managed||managedMasterReady(pmc.stdout,parseManaged(config)))) return;
+      if(active.ok&&pmc.ok&&ports.length&&matches&&(!managedProfile||managedMasterReady(pmc.stdout,managedProfile))) return;
       if(n<5)await delay(1000);
     }
     throw Error('PTP service did not report MASTER with the requested live values after restart.');

@@ -1,7 +1,8 @@
 import {readFile,writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
-import {inspectAdopted,buildMigrationProfile,switchDashboardEnv,verifyManagedLive} from '../migration-model.mjs';
+import {inspectAdopted,buildMigrationProfile,switchDashboardEnv} from '../migration-model.mjs';
 import {parseManaged} from '../managed-model.mjs';
+import {managedMasterProblem} from '../managed-engine.mjs';
 
 const [action,dir,...rest]=process.argv.slice(2);
 if(action==='inspect'){
@@ -17,5 +18,7 @@ if(action==='inspect'){
   const expected=parseManaged(await readFile(join(dir,'managed.conf'),'utf8'));
   if(JSON.stringify(parseManaged(profile))!==JSON.stringify(expected))throw Error('Live configuration changed since preparation.');
 }else if(action==='verify-managed'){
-  if(!verifyManagedLive(await readFile(join(dir,'managed.conf'),'utf8'),await readFile(rest[0],'utf8')))throw Error('Managed clock does not match migration profile.');
+  const expected=parseManaged(await readFile(join(dir,'managed.conf'),'utf8'));
+  const problem=managedMasterProblem(await readFile(rest[0],'utf8'),expected);
+  if(problem)throw Error(`Managed clock does not match migration profile: ${problem}`);
 }else throw Error('Unsupported migration plan action.');

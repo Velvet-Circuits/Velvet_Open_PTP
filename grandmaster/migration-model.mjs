@@ -1,7 +1,7 @@
 import {defaultManaged,validateManaged,renderManaged,safeNic,parseManaged} from './managed-model.mjs';
 import {PTP_FIELDS} from './admin-model.mjs';
 import {parsePmc} from './monitor.mjs';
-import {managedMasterReady} from './managed-engine.mjs';
+import {managedMasterReady,managedMasterProblem} from './managed-engine.mjs';
 
 const fixed={clockClass:248,clockAccuracy:0xfe,offsetScaledLogVariance:0xffff,time_stamping:'hardware',twoStepFlag:1,ptp_minor_version:0,transportSpecific:0,timeSource:0x50};
 const allowed=new Set(['domainNumber','network_transport','delay_mechanism','utc_offset','ignore_transport_specific','dscp_event','dscp_general','uds_address','uds_ro_address',...Object.keys(PTP_FIELDS),...Object.keys(fixed)]);
@@ -30,7 +30,8 @@ export function buildMigrationProfile(configText,liveText){
   if(global.utc_offset!==undefined&&Number(global.utc_offset)!==offset)throw Error('Configured UTC offset differs from live UTC offset.');
   const base=defaultManaged({domain,interface:iface,utcOffset:offset,transport:global.network_transport??'UDPv4',delayMechanism:global.delay_mechanism??'E2E'});
   const values=validateManaged({...base,...Object.fromEntries(Object.keys(PTP_FIELDS).filter(k=>global[k]!==undefined).map(k=>[k,Number(global[k])])),ignoreTransportSpecific:global.ignore_transport_specific===undefined?0:Number(global.ignore_transport_specific),dscpEvent:global.dscp_event===undefined?0:Number(global.dscp_event),dscpGeneral:global.dscp_general===undefined?0:Number(global.dscp_general)});
-  if(!managedMasterReady(liveText,values))throw Error('Live PTP identity/time properties do not match the supported NTP-backed Grandmaster profile. No migration attempted.');
+  const problem=managedMasterProblem(liveText,values);
+  if(problem)throw Error(`Live PTP identity/time properties do not match the supported NTP-backed Grandmaster profile: ${problem} No migration attempted.`);
   return renderManaged(values);
 }
 export function switchDashboardEnv(text){

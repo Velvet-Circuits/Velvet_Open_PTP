@@ -52,14 +52,29 @@ function spawnClock(name,file,args){
 const rms=sample=>sample?.kind==='summary'?sample.rmsNs:Math.abs(sample?.offsetNs??Infinity);
 const max=sample=>sample?.kind==='summary'?sample.maxNs:Math.abs(sample?.offsetNs??Infinity);
 export function phcStartupReady(sample,iface){return sample?.clock===iface&&Number.isFinite(rms(sample))&&rms(sample)<=10000&&max(sample)<=50000;}
-export function managedMasterReady(stdout,v,requireFlags=true){
+export function managedMasterProblem(stdout,v,requireFlags=true){
   const data=parsePmc(stdout),d=data.DEFAULT_DATA_SET?.[0]?.fields,t=data.TIME_PROPERTIES_DATA_SET?.[0]?.fields;
   const ports=(data.PORT_DATA_SET||[]).filter(p=>['MASTER','SERVER'].includes(p.fields.portState)&&!p.identity.endsWith('-0'));
-  const identity=!!d&&Number(d.domainNumber)===v.domain&&Number(d.priority1)===v.priority1&&Number(d.priority2)===v.priority2&&Number(d.clockClass)===248&&Number(d.clockAccuracy)===0xfe&&Number(d.offsetScaledLogVariance)===0xffff&&ports.some(p=>Number(p.fields.delayMechanism)===(v.delayMechanism==='E2E'?1:2)&&Number(p.fields.logSyncInterval)===v.logSyncInterval&&Number(p.fields.logAnnounceInterval)===v.logAnnounceInterval&&Number(p.fields.logMinDelayReqInterval)===v.logMinDelayReqInterval&&(data.PORT_PROPERTIES_NP||[]).some(prop=>(prop.fields.portIdentity||prop.identity)===(p.fields.portIdentity||p.identity)&&prop.fields.interface===v.interface));
-  return identity&&(!requireFlags||(!!t&&Number(t.currentUtcOffset)===v.utcOffset&&t.currentUtcOffsetValid==='1'&&t.ptpTimescale==='1'&&t.leap61==='0'&&t.leap59==='0'&&t.timeTraceable==='0'&&t.frequencyTraceable==='0'&&Number(t.timeSource)===0x50));
+  if(!d)return 'No DEFAULT_DATA_SET response.';
+  const expected={domainNumber:v.domain,priority1:v.priority1,priority2:v.priority2,clockClass:248,clockAccuracy:0xfe,offsetScaledLogVariance:0xffff};
+  for(const [key,value] of Object.entries(expected))if(Number(d[key])!==value)return `DEFAULT_DATA_SET: ${key} differs from the profile.`;
+  if(!ports.length)return 'No physical MASTER/SERVER port in PORT_DATA_SET.';
+  const matching=ports.filter(p=>Number(p.fields.delayMechanism)===(v.delayMechanism==='E2E'?1:2)&&Number(p.fields.logSyncInterval)===v.logSyncInterval&&Number(p.fields.logAnnounceInterval)===v.logAnnounceInterval&&Number(p.fields.logMinDelayReqInterval)===v.logMinDelayReqInterval);
+  if(!matching.length)return 'PORT_DATA_SET: delay mechanism or message intervals differ from the profile.';
+  if(!data.PORT_PROPERTIES_NP?.length)return 'No PORT_PROPERTIES_NP response; LinuxPTP requires the local read-write management socket for this GET.';
+  if(!matching.some(p=>data.PORT_PROPERTIES_NP.some(prop=>(prop.fields.portIdentity||prop.identity)===(p.fields.portIdentity||p.identity)&&prop.fields.interface===v.interface)))return 'PORT_PROPERTIES_NP: MASTER/SERVER port identity or interface differs from the profile.';
+  if(!requireFlags)return null;
+  if(!t)return 'No TIME_PROPERTIES_DATA_SET response.';
+  if(Number(t.currentUtcOffset)!==v.utcOffset)return 'TIME_PROPERTIES_DATA_SET: UTC offset differs from the profile.';
+  for(const [key,value] of Object.entries({currentUtcOffsetValid:'1',ptpTimescale:'1',leap61:'0',leap59:'0',timeTraceable:'0',frequencyTraceable:'0'}))if(t[key]!==value)return `TIME_PROPERTIES_DATA_SET: unexpected ${key}.`;
+  if(Number(t.timeSource)!==0x50)return 'TIME_PROPERTIES_DATA_SET: timeSource is not NTP (0x50).';
+  return null;
 }
+export const managedMasterReady=(stdout,v,requireFlags=true)=>managedMasterProblem(stdout,v,requireFlags)===null;
 export const grandmasterSettingsCommand=v=>`SET GRANDMASTER_SETTINGS_NP clockClass 248 clockAccuracy 0xfe offsetScaledLogVariance 0xffff currentUtcOffset ${validateManaged(v).utcOffset} leap61 0 leap59 0 currentUtcOffsetValid 1 ptpTimescale 1 timeTraceable 0 frequencyTraceable 0 timeSource 0x50`;
-export const readManagementArgs=v=>['-u','-b','0','-d',String(v.domain),'-s','/var/run/ptp4lro','GET DEFAULT_DATA_SET','GET PORT_DATA_SET','GET PORT_PROPERTIES_NP','GET TIME_PROPERTIES_DATA_SET'];
+// Only privileged verification paths use this fixed list of GET commands.
+// LinuxPTP does not answer PORT_PROPERTIES_NP on its read-only UDS.
+export const managedVerificationArgs=v=>['-u','-b','0','-d',String(validateManaged(v).domain),'-s','/var/run/ptp4l','GET DEFAULT_DATA_SET','GET PORT_DATA_SET','GET PORT_PROPERTIES_NP','GET TIME_PROPERTIES_DATA_SET'];
 export function linuxDeps(){
   let activeInterface=null,activeOffset=null;
   async function checkLeapReview(){try{await lstat(LEAP_REVIEW);throw Error('A previous leap event requires manual TAI–UTC review before PTP can start.');}catch(e){if(e.code!=='ENOENT')throw e;}}
@@ -81,16 +96,17 @@ export function linuxDeps(){
     startPhc(v){return spawnClock('phc2sys','/usr/sbin/phc2sys',[...phcArgs(v),'-q']);},
     async waitPhc(phc,signal){for(let i=0;i<38;i++){if(phc.age<15000&&phcStartupReady(phc.sample,activeInterface))return;await delay(1000,undefined,{signal});}throw Error('PHC did not reach initial readiness. PTP transmission has not started.');},
     startPtp(){return spawnClock('ptp4l','/usr/sbin/ptp4l',ptpArgs());},
-    async waitMaster(v,signal){const deadline=performance.now()+35000;for(let i=0;i<8&&performance.now()<deadline;i++){
-      const r=await run('/usr/sbin/pmc',readManagementArgs(v),3000,signal);
+    async waitMaster(v,signal){const deadline=performance.now()+35000;let problem='No successful PMC response.';for(let i=0;i<8&&performance.now()<deadline;i++){
+      const r=await run('/usr/sbin/pmc',managedVerificationArgs(v),3000,signal);
+      if(r.ok)problem=managedMasterProblem(r.stdout,v,false)??'Grandmaster time property initialization failed.';
       if(r.ok&&managedMasterReady(r.stdout,v,false)){
         // Only this privileged engine initializes the fixed local writable socket.
-        // The dashboard and its status collectors continue to use GET only.
+        // The dashboard and its status collectors continue to use the read-only socket.
         const initialized=await run('/usr/sbin/pmc',['-u','-b','0','-d',String(v.domain),'-s','/var/run/ptp4l',grandmasterSettingsCommand(v)],3000,signal);
-        if(initialized.ok&&parsePmc(initialized.stdout).GRANDMASTER_SETTINGS_NP?.length){const confirmed=await run('/usr/sbin/pmc',readManagementArgs(v),3000,signal);if(confirmed.ok&&managedMasterReady(confirmed.stdout,v))return;}
+        if(initialized.ok&&parsePmc(initialized.stdout).GRANDMASTER_SETTINGS_NP?.length){const confirmed=await run('/usr/sbin/pmc',managedVerificationArgs(v),3000,signal);if(confirmed.ok){problem=managedMasterProblem(confirmed.stdout,v);if(!problem)return;}}
       }
       await delay(1000,undefined,{signal});
-    }throw Error('Managed PTP port or advertised time properties failed live validation.');},
+    }throw Error(`Managed PTP port or advertised time properties failed live validation. ${problem}`);},
     async notifyReady(signal){const r=await run('/usr/bin/systemd-notify',['--ready','--status=PTP and PHC running'],5000,signal);if(!r.ok)throw Error('Could not notify systemd that the Grandmaster is ready.');},
     async health(phc,signal){let unhealthyNtp=0,checks=0;while(!signal.aborted){await delay(5000,undefined,{signal});if(phc.age>35000||phc.sample?.clock!==activeInterface||rms(phc.sample)>1000000||max(phc.sample)>5000000)throw Error('PHC measurements stale or severely out of bounds; stopping PTP.');if(++checks%6===0){const r=await run('/usr/bin/chronyc',['-n','tracking'],5000,signal);const leap=parseTracking(r.stdout).leap;if(r.ok&&['Insert second','Delete second'].includes(leap))await inhibitLeap(leap);unhealthyNtp=r.ok&&leap==='Normal'?0:unhealthyNtp+1;if(unhealthyNtp>=3)throw Error('NTP reference no longer synchronized; stopping PTP.');}}}
   };
