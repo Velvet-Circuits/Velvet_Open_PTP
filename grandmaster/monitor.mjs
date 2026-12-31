@@ -166,7 +166,8 @@ export async function collect(settings, runner = run, filesystem = { readFile, m
   let phc = null;
   let phcNote = 'Install and enable the isolated PHC journal collector to obtain servo measurements.';
   if (settings.phcSnapshot) {
-    try { const report = JSON.parse(await filesystem.readFile(settings.phcSnapshot, 'utf8')); phc = selectPhcSample(report.samples, interfaceName); phcNote = phc ? 'Recent phc2sys measurement from the isolated collector.' : 'PHC collector has no recent unambiguous measurement.'; } catch {}
+    try { const report = JSON.parse(await filesystem.readFile(settings.phcSnapshot, 'utf8')); phc = selectPhcSample(report.samples, interfaceName); phcNote = phc ? 'Recent phc2sys measurement from the isolated collector.' : 'PHC collector has no recent unambiguous measurement.'; }
+    catch (e) { if (['EACCES','EPERM'].includes(e.code)) phcNote = 'PHC snapshot exists but is not accessible to the dashboard. Run the PHC monitoring setup again or check directory permissions.'; else if (e instanceof SyntaxError) phcNote = 'PHC snapshot contains invalid JSON.'; else if (e.code !== 'ENOENT') phcNote = `PHC snapshot read failed (${e.code || 'unknown error'}).`; }
   }
   if (!phc && settings.collectPhcLog) { phc = selectPhcSample(parsePhcSamples(phcResult.stdout), interfaceName); phcNote = phc ? 'Recent phc2sys measurement from journal.' : phcResult.error || 'No recent unambiguous phc2sys measurement.'; }
   issue('PTP management', Object.keys(ds).length && visiblePorts.length ? 'ok' : 'unavailable', Object.keys(ds).length && visiblePorts.length ? 'Read-only management replies received.' : ptpResult.error || 'No valid PTP dataset returned. Check the read-only socket and AppArmor rules for the PMC reply socket.');

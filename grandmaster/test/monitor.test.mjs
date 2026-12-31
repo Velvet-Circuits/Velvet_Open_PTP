@@ -56,6 +56,7 @@ test('collector queries only read-only management commands and reports missing m
   const missing = await collect(settings, async () => ({ ok: false, stdout: '', error: 'unavailable' }), { ...fs, readFile: async () => { throw Error('missing'); } }); assert.equal(missing.ptp.available, false); assert.equal(missing.ptp.state, 'UNKNOWN'); assert.equal(missing.ntp.available, false); assert.equal(missing.phc, null);
   const recent = { clock:'ens1f1np1', kind:'summary', sampledAt:new Date().toISOString(), rmsNs:120, maxNs:310, freqPpb:-20000, freqStdPpb:100, delayNs:320, delayStdNs:2 };
   const withPhc = await collect({ ...settings, phcSnapshot:'/snapshot.json' }, runner, { ...fs, readFile: async p => p === '/snapshot.json' ? JSON.stringify({ samples:[recent] }) : fs.readFile(p) }); assert.equal(withPhc.phc.rmsNs, 120);
+  const denied = await collect({ ...settings, phcSnapshot:'/snapshot.json' }, runner, { ...fs, readFile: async p => { if (p === '/snapshot.json') throw Object.assign(new Error('permission denied'), { code:'EACCES' }); return fs.readFile(p); } }); assert.equal(denied.phc, null); assert.match(denied.diagnostics.find(d => d.name === 'PHC offset').message, /not accessible/);
 });
 test('HTTP server serves dashboard and read-only API, rejects mutations and unknown paths', async t => {
   const server = createMonitorServer({ intervalMs: 100000, collectFn: async () => ({ timestamp: new Date().toISOString(), ntp: { available: true, synchronized: true, lastOffsetSec: 0.0001 }, phc: null }) });

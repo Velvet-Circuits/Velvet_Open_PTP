@@ -1,4 +1,4 @@
-# Velvet Open PTP Grandmaster — v0.1.2 preview
+# Velvet Open PTP Grandmaster — v0.1.3 preview
 
 A read-only web dashboard for an existing LinuxPTP Grandmaster and Chrony reference. It runs as a separate, unprivileged service. This release neither provisions the PTP engine nor changes the clock, the network interface, PTP/NTP configuration or PTP service state.
 
@@ -51,7 +51,7 @@ Then open `http://127.0.0.1:8788` in a browser. Alternatively, on the initial in
 sudo bash deploy/enable-phc-monitoring.sh
 ```
 
-This explicitly enables a separate, network-isolated systemd timer and collector, which reads `phc2sys` journal entries and publishes only parsed measurements in a local JSON file every ten seconds. The collector has journal access; the web UI does not need it. Neither the PTP engine nor `phc2sys` is restarted or reconfigured. Leave `VELVET_PHC_LOG=0` unless deliberately using the legacy direct journal access method.
+This explicitly enables a separate, network-isolated systemd timer and collector, which reads `phc2sys` journal entries and publishes only parsed measurements in a local JSON file every ten seconds. The collector runs as a dedicated, non-login system user (`velvet-ptp-phc`) and has journal access only within its unit; the web UI does not need it. Re-running the helper migrates the private runtime directory created by v0.1.2 on systemd 258+. Neither the PTP engine nor `phc2sys` is restarted or reconfigured. Leave `VELVET_PHC_LOG=0` unless deliberately using the legacy direct journal access method.
 
 Both individual servo offset samples and `phc2sys -u` summary statistics are supported. The latter display RMS offset, maximum absolute offset and frequency correction (ppb), with reading-delay statistics. RMS and maximum are nonnegative measures, not signed offsets. A sample older than 60 seconds is considered unavailable. If several clocks are reported, the monitored interface is preferred and ambiguous samples are not shown.
 

@@ -3,7 +3,9 @@ Description=Velvet Open PTP isolated PHC journal collector
 
 [Service]
 Type=oneshot
-DynamicUser=yes
+User=velvet-ptp-phc
+Group=velvet-ptp-phc
+DynamicUser=no
 SupplementaryGroups=systemd-journal
 ExecStart=/usr/bin/node /opt/velvet-open-ptp/grandmaster/phc-collector.mjs
 RuntimeDirectory=velvet-open-ptp-phc
