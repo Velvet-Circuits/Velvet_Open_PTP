@@ -123,7 +123,10 @@ jobs:
           $patchHash = (Get-FileHash -LiteralPath 'source/windows-client/client.patch' -Algorithm SHA256).Hash.ToLowerInvariant()
           if ($patchHash -cne $manifest.patch_sha256) { throw 'Patch digest mismatch after restoring tracked bytes' }
           if (-not (Test-Path -LiteralPath 'source/windows-client/web/server.mjs' -PathType Leaf)) { throw 'Select a Windows source commit with its Web UI' }
-          python source/windows-client/build.py --arch both --out "$env:RUNNER_TEMP/velvet-build"
+          $upstream = Join-Path $env:RUNNER_TEMP 'velvet-upstream-verified'
+          python tooling/release-tools/materialize-upstream.py --manifest source/windows-client/upstream.json --out "$upstream"
+          if ($LASTEXITCODE -ne 0) { throw 'Upstream blob verification failed' }
+          python source/windows-client/build.py --source "$upstream" --arch both --out "$env:RUNNER_TEMP/velvet-build"
           if ($LASTEXITCODE -ne 0) { throw 'Native build or tests failed' }
           $dist = Join-Path $PWD 'dist'; New-Item -ItemType Directory -Path $dist | Out-Null
           $zips = @(Get-ChildItem "$env:RUNNER_TEMP/velvet-build" -Recurse -Filter 'Velvet_Open_PTP_Windows_*-preview_*.zip')
