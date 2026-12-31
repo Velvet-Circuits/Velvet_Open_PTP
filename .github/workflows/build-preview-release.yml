@@ -1,0 +1,171 @@
+name: Build preview release
+
+on:
+  workflow_dispatch:
+    inputs:
+      component:
+        description: Component to build
+        required: true
+        type: choice
+        options: [grandmaster, linux-client, windows-client]
+      source_commit:
+        description: Exact 40-character source commit in this repository
+        required: true
+        type: string
+      publish:
+        description: Publish a new pre-release after successful tests (otherwise build artifact only)
+        required: true
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: preview-release-${{ inputs.component }}
+  cancel-in-progress: false
+
+jobs:
+  linux:
+    if: inputs.component != 'windows-client'
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Validate source commit
+        env:
+          SOURCE_COMMIT: ${{ inputs.source_commit }}
+        run: '[[ "$SOURCE_COMMIT" =~ ^[a-f0-9]{40}$ ]]'
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          path: tooling
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.source_commit }}
+          path: source
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Test and package (never install or start a clock)
+        env:
+          COMPONENT: ${{ inputs.component }}
+          SOURCE_COMMIT: ${{ inputs.source_commit }}
+        run: |
+          set -euo pipefail
+          test "$(git -C source rev-parse HEAD)" = "$SOURCE_COMMIT"
+          (cd "source/$COMPONENT"; node --test; find . -name '*.sh' -print0 | xargs -0 -r -n1 bash -n)
+          if [[ "$COMPONENT" == linux-client ]]; then (cd source/linux-client; bash test/install-runtime.test.sh); fi
+          python tooling/release-tools/package-linux.py --component "$COMPONENT" --source source --commit "$SOURCE_COMMIT" --out dist
+          for package in dist/*.deb; do dpkg-deb --info "$package"; dpkg-deb --contents "$package"; done
+          # GitHub normalizes '~' in asset names. Normalize before hashing so the
+          # downloaded filename matches SHA256SUMS.txt; Debian metadata is unchanged.
+          for package in dist/*~*.deb; do mv -- "$package" "${package//~/.}"; done
+          version=$(node -p "require('./source/$COMPONENT/package.json').version")
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          printf '%s-v%s-preview\n' "$COMPONENT" "$version" > dist/release-tag.txt
+          printf 'Source commit: %s\nComponent: %s %s\n\nDevelopment preview. Debian package stages files and explicit setup helpers only; no clock changes or service activation on package installation. Read the component README before configuring the host.\n' "$SOURCE_COMMIT" "$COMPONENT" "$version" > dist/release-notes.txt
+          (cd dist; sha256sum -- *.deb > SHA256SUMS.txt; sha256sum -c SHA256SUMS.txt)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: preview-release
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 14
+
+  windows:
+    if: inputs.component == 'windows-client'
+    runs-on: windows-2022
+    steps:
+      - name: Validate source commit
+        shell: pwsh
+        env:
+          SOURCE_COMMIT: ${{ inputs.source_commit }}
+        run: if ($env:SOURCE_COMMIT -cnotmatch '^[a-f0-9]{40}$') { throw 'Expected a full source SHA' }
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          path: tooling
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.source_commit }}
+          path: source
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Build, test and package the native engine and Web UI
+        shell: pwsh
+        env:
+          SOURCE_COMMIT: ${{ inputs.source_commit }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ((git -C source rev-parse HEAD).Trim() -ne $env:SOURCE_COMMIT) { throw 'Wrong checkout' }
+          python source/windows-client/build.py --arch both --out "$env:RUNNER_TEMP/velvet-build"
+          if ($LASTEXITCODE -ne 0) { throw 'Native build or tests failed' }
+          $dist = Join-Path $PWD 'dist'; New-Item -ItemType Directory -Path $dist | Out-Null
+          $zips = @(Get-ChildItem "$env:RUNNER_TEMP/velvet-build" -Recurse -Filter 'Velvet_Open_PTP_Windows_*-preview_*.zip')
+          if ($zips.Count -ne 2) { throw 'Expected exactly two verified Windows ZIPs' }
+          $zips | Copy-Item -Destination $dist
+          $x64 = @($zips | Where-Object Name -like '*_x64.zip')
+          $win32 = @($zips | Where-Object Name -like '*_Win32.zip')
+          if ($x64.Count -ne 1 -or $win32.Count -ne 1) { throw 'Missing x64 or Win32 package' }
+          if ($x64[0].Name -cmatch '^Velvet_Open_PTP_Windows_([0-9]+\.[0-9]+\.[0-9]+)-preview_x64\.zip$') { $version = $Matches[1] } else { throw 'Unexpected ZIP version' }
+          if ($win32[0].Name -ne "Velvet_Open_PTP_Windows_$version-preview_Win32.zip") { throw 'Mismatched package versions' }
+          $payload = Join-Path $env:RUNNER_TEMP 'velvet-setup-payload'
+          Expand-Archive -LiteralPath $x64[0].FullName -DestinationPath $payload
+          $iscc = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'
+          if (-not (Test-Path -LiteralPath $iscc -PathType Leaf)) { throw 'Inno Setup compiler unavailable on runner; do not publish partial release' }
+          & $iscc "/DPayloadDir=$payload" "/DOutputDir=$dist" "/DVersion=$version" (Join-Path $PWD 'tooling/release-tools/WindowsClient.iss')
+          if ($LASTEXITCODE -ne 0 -or -not (Test-Path "$dist/Velvet_Open_PTP_Windows_$version-preview_x64_Setup.exe")) { throw 'Setup build failed' }
+          "windows-client-v$version-preview" | Set-Content -Encoding utf8 -NoNewline "$dist/release-tag.txt"
+          "Source commit: $env:SOURCE_COMMIT`nWindows Client $version development preview.`n`nPortable x64/Win32 and unsigned x64 installer. Node.js 20+ is an external prerequisite; installer does not start clock services. Field validation pending." | Set-Content -Encoding utf8 "$dist/release-notes.txt"
+          $packages = @(Get-ChildItem $dist -File | Where-Object { $_.Extension -in '.zip','.exe' } | Sort-Object Name)
+          if ($packages.Count -ne 3) { throw 'Expected three Windows distribution packages' }
+          $lines = $packages | ForEach-Object { "$( (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant())  $($_.Name)" }
+          [IO.File]::WriteAllText((Join-Path $dist 'SHA256SUMS.txt'), ($lines -join "`n") + "`n", [Text.UTF8Encoding]::new($false))
+      - uses: actions/upload-artifact@v4
+        with:
+          name: preview-release
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 14
+
+  publish:
+    needs: [linux, windows]
+    if: always() && inputs.publish && (needs.linux.result == 'success' || needs.windows.result == 'success') && !cancelled()
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: preview-release
+          path: dist
+      - name: Verify and publish a new pre-release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          SOURCE_COMMIT: ${{ inputs.source_commit }}
+          COMPONENT: ${{ inputs.component }}
+        run: |
+          set -euo pipefail
+          cd dist
+          sha256sum -c SHA256SUMS.txt
+          tag=$(tr -d '\r\n' < release-tag.txt)
+          [[ "$tag" =~ ^(grandmaster|linux-client|windows-client)-v[0-9]+\.[0-9]+\.[0-9]+-preview$ && "$tag" == "$COMPONENT"-* ]]
+          [[ "$SOURCE_COMMIT" =~ ^[a-f0-9]{40}$ ]]
+          # Fail closed on any existing release/tag; no replacement or upload --clobber.
+          if gh release view "$tag" >/dev/null 2>&1; then echo 'Release exists; choose a new version.'; exit 1; fi
+          gh api --method GET "repos/$GH_REPO/git/matching-refs/tags/$tag" --jq 'length' | grep -qx 0
+          shopt -s nullglob
+          packages=(*.deb *.zip *.exe)
+          if [[ "$COMPONENT" == windows-client ]]; then test "${#packages[@]}" = 3; else test "${#packages[@]}" = 1; fi
+          gh release create "$tag" "${packages[@]}" SHA256SUMS.txt --target "$SOURCE_COMMIT" --title "$tag" --prerelease --latest=false --notes-file release-notes.txt
