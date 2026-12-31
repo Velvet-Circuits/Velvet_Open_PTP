@@ -1,6 +1,16 @@
 # Velvet Open PTP — Windows client
 
-**0.1.0 development preview.** A native Windows PTPv2 client built from the PTPSync/ptpd engine, with the cumulative Velvet Circuits fixes and diagnostics. It is a standalone console client, not the PTPSync Windows service or its management application.
+**0.1.1 development preview.** A native Windows PTPv2 client built from the PTPSync/ptpd engine, with the cumulative Velvet Circuits fixes and diagnostics. The engine is unchanged from 0.1.0; this release adds the local [Windows Web UI](web/), a separate Node.js management process. It is not the PTPSync Windows service or its management application.
+
+## Web UI quick start
+
+Extract the preview ZIP on the Windows test computer. Install Node.js 20+ (no npm dependencies), open Windows PowerShell, and run from the extracted directory:
+
+```powershell
+node .\web\server.mjs
+```
+
+Open **http://127.0.0.1:8791**. Copy the per-launch admin token displayed in PowerShell into Configuration to unlock controls. Refresh the adapter inventory, select a connected NIC and domain, save, then start in **Monitor only** mode first. Start and stop are explicit; closing the browser never stops the engine. Active clock synchronization requires elevation, W32Time stopped explicitly, and confirmation. See [Web UI instructions](web/README.md) for log persistence, the private-console Ctrl+C mechanism, safety limits, and troubleshooting.
 
 ## Features and scope
 
@@ -13,7 +23,7 @@
 
 ## Build from source
 
-Requirements: Windows, Python 3.10+, Git, Visual Studio 2022 Build Tools with MSVC C++ x86/x64 and a Windows SDK with timestamp capability declarations (10.0.19041 or newer). From the repository:
+Requirements: Windows, Node.js 20+, Python 3.10+, Git, Visual Studio 2022 Build Tools with MSVC C++ x86/x64 and a Windows SDK with timestamp capability declarations (10.0.19041 or newer). From the repository:
 
 ```powershell
 cd windows-client
@@ -22,7 +32,7 @@ python build.py --arch both
 
 The build fetches the exact upstream PTPSync v1.1.2 commit `6b5b58dcaf363da5ac5a27731696905c38e4be6d`, verifies each required Git blob and the patch SHA-256, applies the patch with `git apply --check` first, and builds both x64 and Win32. For offline work supply `--source C:\path\to\pristine\PTPSync`; unchanged raw bytes are required (`core.autocrlf=false`). Each invocation creates a separate build directory and never overwrites an earlier package. A compiler build is reproducible in source/configuration, not necessarily bit-for-bit across SDK/toolchain versions.
 
-Six regression suites run before packaging: signed delay arithmetic and E2E, mocked clock adjustment and UTC API selection, ephemeral UDP loopback, pair-cache replay, actual pair handlers, and actual protocol recovery state machine. They do not run the live PTP engine, alter the system clock, or change network configuration. The package includes `ptpd.exe`, launcher, notices, build provenance, SHA-256 and test reports. Extract the ZIP to a directory before running.
+Six native regression suites run before packaging: signed delay arithmetic and E2E, mocked clock adjustment and UTC API selection, ephemeral UDP loopback, pair-cache replay, actual pair handlers, and actual protocol recovery state machine. The Web UI also runs its JavaScript tests and a private-console Ctrl+C test using a harmless synthetic executable. They do not run the live PTP engine, alter the system clock, or change network configuration. The package includes `ptpd.exe`, launcher, Web UI source and tests, notices, build provenance, SHA-256 and native test reports. Extract the ZIP to a directory before running.
 
 ## Run (Windows PowerShell 5.1 or later)
 
