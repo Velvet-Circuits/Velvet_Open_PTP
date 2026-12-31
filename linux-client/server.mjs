@@ -4,10 +4,12 @@ import {readFile} from 'node:fs/promises';
 import {pathToFileURL} from 'node:url';
 import {collect,discoverInterfaces} from './monitor.mjs';
 import {defaults,renderProfile} from './model.mjs';
+import {managementAvailable,adminRequest,getManagedProfile,managedSnapshot} from './admin.mjs';
 const assets={'/':['index.html','text/html'], '/app.js':['app.js','text/javascript'], '/style.css':['style.css','text/css']};
-export function createServer({settings={domain:10,mode:'hardware'},collectFn=collect,discoverFn=discoverInterfaces,pollMs=5000}={}){
+export function createServer({settings={domain:10,mode:'hardware'},collectFn=collect,discoverFn=discoverInterfaces,pollMs=5000,adminFn=adminRequest,managedProfileFn=getManagedProfile,managedCollectFn=managedSnapshot,adminAvailableFn=managementAvailable}={}){
   let snapshot=null,history=[],error=null,closed=false,timer;
-  async function poll(){try{snapshot=await collectFn(settings);error=null;history.push({timestamp:snapshot.timestamp,offsetNs:snapshot.ptp.offsetNs,systemOffsetNs:snapshot.systemServo?.offsetNs??null});if(history.length>720)history.shift();}catch(e){snapshot=null;error=String(e.message).slice(0,300);history.push({timestamp:new Date().toISOString(),offsetNs:null,systemOffsetNs:null});if(history.length>720)history.shift();}finally{if(!closed)timer=setTimeout(poll,pollMs);}}
+  let liveSettings=settings,lastSample=null,profileKey='';
+  async function poll(){try{const profile=await managedProfileFn();const key=profile?JSON.stringify(profile):'';if(key!==profileKey){history=[];lastSample=null;profileKey=key;}liveSettings=profile?{domain:profile.domain,mode:profile.timestamping,managed:true}:settings;snapshot=profile?await managedCollectFn(profile):await collectFn(settings);error=null;if(snapshot.timestamp!==lastSample){history.push({timestamp:snapshot.timestamp,offsetNs:snapshot.ptp.offsetNs,systemOffsetNs:snapshot.systemServo?.offsetNs??null});lastSample=snapshot.timestamp;}if(history.length>720)history.shift();}catch(e){snapshot=null;error=String(e.message).slice(0,300);history.push({timestamp:new Date().toISOString(),offsetNs:null,systemOffsetNs:null});if(history.length>720)history.shift();}finally{if(!closed)timer=setTimeout(poll,pollMs);}}
   const server=http.createServer(async(req,res)=>{
     const send=(code,type,data)=>{res.writeHead(code,{'Content-Type':type+'; charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Content-Security-Policy':"default-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'"});res.end(data);};
     const json=(code,value)=>send(code,'application/json',JSON.stringify(value));
@@ -15,13 +17,23 @@ export function createServer({settings={domain:10,mode:'hardware'},collectFn=col
     if(!/^127\.0\.0\.1(?::\d+)?$/.test(req.headers.host??''))return json(403,{error:'Use 127.0.0.1 or an SSH tunnel.'});
     const path=new URL(req.url,'http://127.0.0.1').pathname;
     try{
+      if(req.method==='GET'&&path==='/api/admin/info')return json(200,{enabled:await adminAvailableFn()});
+      if(req.method==='POST'&&['/api/admin/status','/api/admin/apply','/api/admin/service'].includes(path)){
+        if(req.headers.origin!=='http://'+req.headers.host||req.headers['content-type']!=='application/json')return json(403,{error:'Local browser only'});
+        const token=(req.headers.authorization??'').match(/^Bearer ([0-9a-f]{64})$/)?.[1];
+        if(!token)return json(401,{error:'Administration token required.'});
+        let body='';for await(const chunk of req){body+=chunk;if(body.length>8192)return json(413,{error:'Request too large'});}
+        const data=JSON.parse(body);
+        const reply=await adminFn(token,path.slice('/api/admin/'.length),data);
+        return json(reply.code,reply.data);
+      }
       if(req.method==='POST'&&path==='/api/profile/preview'){
         if(req.headers.origin!== 'http://'+req.headers.host || req.headers['content-type']!=='application/json')return json(403,{error:'Local browser only'});
         let body='';for await(const chunk of req){body+=chunk;if(body.length>8192)return json(413,{error:'Profile too large'});}
         return json(200,{config:renderProfile(JSON.parse(body))});
       }
       if(req.method!=='GET')return json(405,{error:'Method not allowed'});
-      if(path==='/api/status')return json(200,{version:'0.1.0',settings,snapshot,error,pollMs});
+      if(path==='/api/status')return json(200,{version:'0.2.2',settings:liveSettings,snapshot,error,pollMs});
       if(path==='/api/history')return json(200,history);
       if(path==='/api/history.csv')return send(200,'text/csv','timestamp,ptp_offset_ns,system_servo_offset_ns\n'+history.map(x=>[x.timestamp,x.offsetNs??'',x.systemOffsetNs??''].join(',')).join('\n'));
       if(path==='/api/interfaces')return json(200,await discoverFn());

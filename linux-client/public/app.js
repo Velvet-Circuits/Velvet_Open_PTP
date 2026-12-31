@@ -33,3 +33,59 @@ $('profile').addEventListener('input',()=>{generated=null;$('download').disabled
 $('profile').addEventListener('submit',async e=>{e.preventDefault();generated=null;$('download').disabled=true;$('preview').hidden=true;try{const p={interface:$('interface').value,domain:$('profileDomain').valueAsNumber,timestamping:$('timestamping').value,transport:$('transport').value,delay:$('mechanism').value,announce:$('announce').valueAsNumber,sync:$('sync').valueAsNumber,delayReq:$('delayReq').valueAsNumber};const c=interfaces.find(n=>n.name===p.interface)?.capabilities;if(p.timestamping==='hardware'&&c&&!(c.hardwareTx&&c.hardwareRx&&c.hardwareRaw&&c.phc!==null))throw Error('Selected interface does not report usable hardware timestamping.');const j=await fetchJson('/api/profile/preview',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(p)});generated=j.config;show('preview',generated);$('preview').hidden=false;$('download').disabled=false;show('formMessage','Profile ready. No active configuration changed.');}catch(e){show('formMessage',e.message);}});
 $('download').addEventListener('click',()=>{if(!generated)return;const url=URL.createObjectURL(new Blob([generated],{type:'text/plain'}));const a=document.createElement('a');a.href=url;a.download='velvet-client.conf';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);});
 void refresh();
+
+let adminToken='',adminState=null,adminBusy=false;
+const adminIds=['apply','start','stop','restart','enableBoot','disableBoot'];
+const draftProfile=()=>({interface:$('interface').value,domain:$('profileDomain').valueAsNumber,timestamping:$('timestamping').value,transport:$('transport').value,delay:$('mechanism').value,announce:$('announce').valueAsNumber,sync:$('sync').valueAsNumber,delayReq:$('delayReq').valueAsNumber,syncSystemClock:$('syncSystem').checked,expectedUtcOffset:$('utcExpected').valueAsNumber});
+function adminButtons(){
+  const unlocked=!!adminToken&&!!adminState&&!adminBusy;
+  for(const id of adminIds)$(id).disabled=!unlocked;
+  $('unlock').disabled=adminBusy||!!adminToken;
+  $('lock').disabled=adminBusy||!adminToken;
+  if(!unlocked)return;
+  const active=adminState.active==='active',idle=['inactive','failed'].includes(adminState.active);
+  $('apply').disabled=!idle||adminState.boot;$('start').disabled=!idle||!adminState.profile;
+  $('stop').disabled=idle;$('restart').disabled=!active;
+  $('enableBoot').disabled=!active||adminState.boot;
+  $('disableBoot').disabled=!adminState.boot;
+}
+function showAdmin(s,loadProfile=false){
+  adminState=s;
+  show('engineState',s.active);$('engineState').className='pill '+(s.active==='active'?'good':'warn');
+  show('bootState','Boot: '+(s.boot?'enabled':'disabled'));
+  show('managedBadge','Managed');
+  const p=s.profile;
+  show('managedProfile',p?'Applied: '+p.interface+' · domain '+p.domain+' · '+p.timestamping+' · system clock '+(p.syncSystemClock?'enabled':'disabled'):'No applied profile.');
+  show('clockConflicts',s.conflicts?.length?'Existing system clock services: '+s.conflicts.join(', ')+'. System clock adjustment requires separate conflict resolution.':'No known external system-clock services active.');
+  if(s.bootConflicts?.length)$('clockConflicts').textContent+=' Enabled at boot: '+s.bootConflicts.join(', ')+'.';
+  show('engineLog',s.log?.trim()||'No managed engine log entries.');
+  if(loadProfile&&p){
+    for(const [id,key] of [['interface','interface'],['profileDomain','domain'],['timestamping','timestamping'],['transport','transport'],['mechanism','delay'],['announce','announce'],['sync','sync'],['delayReq','delayReq'],['utcExpected','expectedUtcOffset']])$(id).value=p[key];
+    $('syncSystem').checked=p.syncSystemClock;caps();
+  }
+  adminButtons();
+}
+async function adminCall(action,data={},load=false){
+  if(adminBusy||!adminToken)return;
+  adminBusy=true;adminButtons();
+  try{
+    const s=await fetchJson('/api/admin/'+action,{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+adminToken},body:JSON.stringify(data)});
+    showAdmin(s,load);
+    if(action!=='status')show('adminMessage','Completed: '+(action==='service'?data.action:action));
+    else if(load)show('adminMessage','Management unlocked.');
+  }catch(e){
+    show('adminMessage',e.message);
+    if(action==='status'&&!adminState){adminToken='';}
+  }finally{adminBusy=false;adminButtons();}
+}
+try{const info=await fetchJson('/api/admin/info');show('managementNote',info.enabled?'Enter the local administrator token to unlock configuration and service controls.':'Management broker unavailable. Run the updated installation procedure.');$('unlock').disabled=!info.enabled;}catch{show('managementNote','Management availability could not be checked.');}
+$('unlock').addEventListener('click',()=>{const token=$('adminToken').value.trim();if(!/^[a-f0-9]{64}$/.test(token)){show('adminMessage','Enter the 64-character administrator token.');return;}adminToken=token;$('adminToken').value='';void adminCall('status',{},true);});
+$('lock').addEventListener('click',()=>{adminToken='';adminState=null;show('engineState','Locked');show('bootState','Boot: unknown');show('engineLog','Unlock management to view the recent journal.');show('adminMessage','Management locked. Clock service unchanged.');adminButtons();});
+$('apply').addEventListener('click',()=>{if(!$('profile').reportValidity()||!$('utcExpected').reportValidity())return;const p=draftProfile();if(p.syncSystemClock&&!confirm('This profile authorizes system clock adjustment when started. Apply it?'))return;void adminCall('apply',p);});
+for(const id of ['start','stop','restart','enableBoot','disableBoot']){
+  $(id).addEventListener('click',()=>{const action={enableBoot:'enable',disableBoot:'disable'}[id]??id;
+    if(['start','restart'].includes(action)&&adminState?.profile?.syncSystemClock&&!confirm('Start clock discipline using the applied profile? Existing time services must not conflict.'))return;
+    if(action==='enable'&&!confirm('Start this applied client profile automatically at boot?'))return;
+    void adminCall('service',{action});});
+}
+setInterval(()=>{if(adminToken&&!adminBusy)void adminCall('status');},6000);

@@ -1,0 +1,10 @@
+[Unit]
+Description=Velvet Linux Client local administration socket
+
+[Socket]
+ListenStream=/run/velvet-ptp-client-admin.sock
+SocketMode=0600
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target

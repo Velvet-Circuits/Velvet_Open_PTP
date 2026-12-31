@@ -34,7 +34,12 @@ export function parsePmc(text) {
 }
 function numeric(value) { if(typeof value !== 'string' || !/^[+-]?\d+(?:\.\d+)?$/.test(value))return null;const n=Number(value);return Number.isFinite(n)?n:null; }
 export function parseTimestampCaps(text) {
-  return { hardwareTx:/^\s*hardware-transmit\s*$/m.test(text), hardwareRx:/^\s*hardware-receive\s*$/m.test(text), hardwareRaw:/^\s*hardware-raw-clock\s*$/m.test(text), softwareTx:/^\s*software-transmit\s*$/m.test(text), softwareRx:/^\s*software-receive\s*$/m.test(text), phc:numeric(text.match(/^PTP Hardware Clock:\s*(\d+)\s*$/m)?.[1]) };
+  const legacy=numeric(text.match(/^\s*PTP Hardware Clock:\s*(\d+)\s*$/m)?.[1]);
+  const provider=numeric(text.match(/^\s*Hardware timestamp provider index:\s*(\d+)\s*$/m)?.[1]);
+  const qualifier=text.match(/^\s*Hardware timestamp provider qualifier:\s*(\S+)/mi)?.[1]??null;
+  const phc=legacy??(qualifier?.toLowerCase()==='precise'?provider:null);
+  const flag=name=>new RegExp('^\\s*'+name+'(?:\\s*\\([^\\n]*\\))?\\s*$','m').test(text);
+  return {hardwareTx:flag('hardware-transmit'),hardwareRx:flag('hardware-receive'),hardwareRaw:flag('hardware-raw-clock'),softwareTx:flag('software-transmit'),softwareRx:flag('software-receive'),phc,provider,qualifier};
 }
 export function summarize(datasets) {
   const ports=(datasets.PORT_DATA_SET??[]).map(x=>({identity:x.identity,state:x.fields.portState??null,pathDelayNs:numeric(x.fields.peerMeanPathDelay)}));
