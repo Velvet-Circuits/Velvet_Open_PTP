@@ -8,11 +8,11 @@ A free, open-source PTP management and monitoring project by Velvet Circuits, de
 
 | Component | Status |
 | --- | --- |
-| [Grandmaster for Linux](grandmaster/) | v0.2.0 development preview - monitoring and optional local configuration |
+| [Grandmaster for Linux](grandmaster/) | v0.3.0 development preview - adopted or managed installation, monitoring and local configuration |
 | PTP client for Windows | In development; not yet published here |
 | Network monitoring tools | Planned |
 
-The Grandmaster dashboard is designed to work alongside an existing LinuxPTP and Chrony installation. It does not replace or reimplement the PTP engine.
+The Grandmaster dashboard works alongside an existing LinuxPTP and Chrony installation, or can provision a new managed LinuxPTP/Chrony test host. It does not replace or reimplement the PTP engine.
 
 ## License
 

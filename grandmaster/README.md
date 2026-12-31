@@ -1,10 +1,13 @@
-# Velvet Open PTP Grandmaster — v0.2.0 preview
+# Velvet Open PTP Grandmaster — v0.3.0 preview
 
-A web dashboard for an existing LinuxPTP Grandmaster and Chrony reference. Monitoring runs as a separate, unprivileged service. Optional local management supports reviewed PTP edits, Velvet-managed Chrony sources and controlled Grandmaster service actions. It does not automatically provision or modify the clock engine.
+A web dashboard and optional managed LinuxPTP Grandmaster with a Chrony reference. Monitoring runs as a separate, unprivileged service. There are two installation modes:
+
+- **Adopted**: monitor and manage supported settings on an existing LinuxPTP installation without replacing its clock services. Existing installations remain in this mode after upgrading.
+- **Managed**: fresh-host provisioning installs a dedicated service that supervises LinuxPTP and the PHC servo, with a single validated profile managed from the web UI. The mode is a development preview and requires real-hardware validation.
 
 ## Requirements
 
-- Ubuntu Linux (initial target: 26.04) with an already configured and working LinuxPTP Grandmaster / Chrony installation.
+- Ubuntu Linux (initial target: 26.04), either an existing working LinuxPTP/Chrony installation or a clean test host for the managed installer.
 - Node.js 20+ available as `/usr/bin/node`, `pmc`, `chronyc`, `ethtool`, `systemctl`.
 - An accessible LinuxPTP read-only management socket, typically `/var/run/ptp4lro`.
 - Read access to the actual ptp4l configuration file (do not make a sensitive configuration file world-readable; use the overrides in `dashboard.env` instead).
@@ -19,7 +22,7 @@ sudo bash deploy/install.sh
 sudo bash deploy/enable-status-monitoring.sh
 ```
 
-The installer installs and starts only the `velvet-open-ptp.service` dashboard; it preserves existing dashboard configuration on reinstall. The separate opt-in status helper enables live PTP and systemd monitoring; see below for its permission model. Neither script restarts or modifies the PTP engine or Chrony. They do not install or replace their packages. Verify the prerequisites manually. On a new test host, packages can be installed with `sudo apt install linuxptp chrony ethtool nodejs git`; Grandmaster/PHC provisioning and profile validation still require a separate setup. Do not run that package command to replace an already configured time service in production.
+The installer installs and starts only the `velvet-open-ptp.service` dashboard; it preserves existing dashboard configuration on reinstall. The separate opt-in status helper enables live PTP and systemd monitoring; see below for its permission model. Neither script restarts or modifies the PTP engine or Chrony. They do not install or replace their packages. Verify the prerequisites manually. If previously enabled, re-run `sudo bash deploy/enable-management.sh` after upgrading to reload the local administration backend without restarting the clock engine.
 
 By default the UI listens on localhost, port **8788**. For a remote workstation, use an SSH tunnel (recommended for the preview):
 
@@ -28,6 +31,43 @@ ssh -L 8788:127.0.0.1:8788 USER@GRANDMASTER_IP
 ```
 
 Then open `http://127.0.0.1:8788` in a browser. Alternatively, on the initial installation, explicitly select a management-interface address with `sudo bash deploy/install.sh --listen 192.0.2.10` (replace the example address with the actual address). Do not expose the unauthenticated **monitoring** interface to the Internet. On an existing installation edit `/etc/velvet-open-ptp/dashboard.env` and restart only `velvet-open-ptp`.
+
+## Managed installation on a clean Ubuntu 26.04 host (preview)
+
+**Do not run this installer on an existing Grandmaster or a production clock.** Validate on an isolated test network first. Choose a real, connected hardware timestamp-capable interface, a reachable NTP server, the desired PTP domain and the verified current TAI minus UTC offset. The addresses/interface below are examples; replace them with actual values.
+
+```bash
+sudo apt install git
+git clone https://github.com/Velvet-Circuits/Velvet_Open_PTP.git
+cd Velvet_Open_PTP/grandmaster
+sudo bash deploy/provision-grandmaster.sh --confirm-fresh-host \
+  --interface enp4s0 --domain 10 --ntp-server 192.0.2.1 \
+  --utc-offset 37 --enable-management
+```
+
+The installer checks for an existing LinuxPTP installation, active clock processes, known clock units or existing Velvet configuration and refuses to replace them. On the fresh host it masks the packaged default `ptp4l.service` and `phc2sys.service` to prevent automatic default-clock startup, installs LinuxPTP, Chrony, ethtool, Node.js and Git using APT, checks hardware timestamping, adds only the Velvet-managed Chrony source file, installs the canonical profile `/etc/linuxptp/velvet-grandmaster.conf`, the managed service `velvet-ptp-grandmaster.service`, the UI and both status collectors. Installing Chrony can replace another default system time service. `--enable-management` additionally enables the authenticated local administration interface; omit it for monitoring only.
+
+By default PTP transmission remains **stopped**, and the clock is not enabled at boot; you can edit the profile without starting the clock. When ready on the isolated test network:
+
+```bash
+sudo systemctl start velvet-ptp-grandmaster.service
+sudo systemctl status velvet-ptp-grandmaster.service
+sudo journalctl -u velvet-ptp-grandmaster.service -n 50 --no-pager
+```
+
+After successful independent client/clock validation, enable startup at boot with `sudo systemctl enable velvet-ptp-grandmaster.service`. The provisioning option `--activate` explicitly starts and enables it after successful startup; prefer staged activation for initial tests. The installer is intentionally one-time, not a reinstall/migration procedure. A failure during package installation can leave installed packages or the two unit masks in place; inspect them rather than re-running on a partially configured host. The scripts do not disable AppArmor or open network firewall ports.
+
+### Managed clock lifecycle and limits
+
+- One systemd unit supervises both `phc2sys` and `ptp4l`. It checks that no other LinuxPTP process is active and that the selected NIC is up with hardware TX/RX timestamping and a PHC.
+- Chrony must report synchronization (remaining correction at most 1 ms) and normal leap status before the PHC servo is started. `phc2sys` runs in the **system clock → NIC PHC** direction with the configured explicit TAI−UTC offset. Before allowing `ptp4l` to start, it requires a recent PHC sample with RMS ≤10,000 ns and maximum ≤50,000 ns. These are startup sanity limits, not guarantees of end-to-end accuracy.
+- PTP startup is further checked using the read-only PMC socket: domain, MASTER/server port, priorities, selected interface, delay mechanism and configured UTC offset/PTP timescale must match. The engine tells systemd it is ready only after these checks. It stops both children if either exits; persistent stale/severely out-of-bounds PHC samples or loss of NTP synchronization also stop the engine. A failed clock does not automatically restart; inspect its journal before restarting it.
+- The TAI−UTC offset must be explicitly maintained. On a reported pending leap event the engine records a persistent review marker at `/var/lib/velvet-ptp-grandmaster/leap-review.json` and refuses to start while that marker exists. After verifying the correct offset against a trusted reference and updating the profile while stopped, an administrator must deliberately remove only that marker, then start the clock again. Automatic leap-second handling is not implemented. Do not use the fixed-offset preview for unattended standards-certified timing.
+- A single interface, two-step hardware timestamping, server-only behavior, conservative clock class 248 and unknown advertised clock accuracy are used. UDPv4, UDPv6 and L2 transport and E2E/P2P mechanisms are configurable; these combinations are not claims of AES67, SMPTE ST 2059, gPTP or telecom profile compliance. Independent validation is necessary, including any network switches and clients. The NIC must not be used by another process that disciplines the same PHC.
+
+### Existing-host migration (read-only precheck)
+
+Do not use the fresh installer for migration. Run `sudo bash deploy/check-migration.sh` on the existing Grandmaster to inspect its service ownership and selected configuration. The script does not change or stop anything. Review the output before sharing it; custom scripts and the actual time properties must be reviewed before a planned cutover. No automatic migration or service replacement is implemented yet.
 
 ## Optional configuration and service control
 
@@ -47,9 +87,9 @@ ssh -L 8789:127.0.0.1:8789 USER@GRANDMASTER_IP
 Open `http://127.0.0.1:8789/#configuration`, enter the admin token and review the current fields. The token is not stored in browser storage, URLs or cookies. Locking or reloading the page clears it from the UI; the local token remains valid until replaced. Do not forward the browser's admin port onto a network or expose it through a public proxy. The administration API rejects remote and cross-origin requests. Monitoring remains read-only and available on its existing binding.
 
 - Scan all detected network interfaces and inspect hardware timestamping support without selecting or changing the active NIC.
-- Edit priority1/priority2 and supported log intervals. Domain, interface, transport, delay mechanism and clock quality are intentionally read-only on adopted installs because external scripts can depend on them. Fields with duplicate or per-port definitions are not editable.
+- Edit priority1/priority2 and supported log intervals. Domain, interface, transport, delay mechanism and clock quality are intentionally read-only on adopted installs because external scripts can depend on them. Fields with duplicate or per-port definitions are not editable. Managed installations additionally edit domain, NIC, transport, delay mechanism and explicit UTC offset through a single canonical profile, with live hardware checks at preview and apply. A profile edited externally is rejected rather than overwritten.
 - Add up to eight Velvet-managed NTP sources (one optional preferred source); other Chrony sources are untouched. Requires an existing root-controlled `sourcedir /etc/chrony/sources.d` directive. The broker writes only `velvet-open-ptp.sources`, then invokes `chronyc reload sources`.
-- Preview changes before explicit confirmation. File revisions are checked again at apply time. A PTP edit restarts the designated service and checks for a live MASTER port; failure attempts to restore the previous file and restart the old configuration. This checks management state, not independent clock accuracy or client lock. NTP reload does not guarantee that the new server is selected or synchronized.
+- Preview changes before explicit confirmation. File revisions are checked again at apply time. A PTP edit on a running engine restarts the designated service and checks for a live MASTER port; failure attempts to restore the previous file and restart the old configuration. A stopped managed engine can save a profile without starting transmission. This checks management state, not independent clock accuracy or client lock. NTP reload does not guarantee that the new server is selected or synchronized.
 - Root-owned backups are kept at `/var/lib/velvet-open-ptp-admin/last-backup.json` (last transaction only). Restore is allowed only if the current revision still matches. Backups preserve file content and permissions; manual review is required after a crash, concurrent external edit or rollback failure. Stop/restart intentionally interrupts PTP. Never use these controls during a live production without a planned maintenance window.
 - Local browser alerts detect unavailable data, loss of reference or MASTER and threshold excursions. Defaults are 100 µs absolute NTP last offset and 1000 ns PHC RMS/absolute offset. They are adjustable browser preferences, not profile compliance limits; no persistent notification service yet.
 
@@ -109,7 +149,7 @@ The UI reports unavailable data rather than fabricating a zero offset or a locke
 - The NTP offset reflects Chrony's clock estimation; PHC statistics reflect recent local `phc2sys` servo measurements, not an independent time measurement or a remote PTP client's offset. The reported clock-reading delay is not network path delay.
 - Hardware timestamping is a NIC capability, not a proof that every timestamp is hardware-generated.
 - History is kept in memory (up to 360 collection cycles); export a snapshot using the dashboard. Data is lost when the service restarts.
-- Configuration displayed includes selected global values and software defaults; live PTP fields are displayed separately. Optional management edits only the supported global fields, not per-port configuration.
+- Configuration displayed includes selected global values and software defaults; live PTP fields are displayed separately. The adopted mode edits only supported global fields; the managed mode owns the complete single-interface profile.
 - `/api/health` reports monitoring-process readiness only, not Grandmaster health.
 
 ## Development and testing
@@ -124,7 +164,7 @@ Tests use representative synthetic command output and a local HTTP server; they 
 
 - Validate on the reference Ubuntu 26.04 Grandmaster.
 - Add persistent history, service-side alerts, TLS and multi-user authentication.
-- Validate optional local configuration broker and recovery on real Ubuntu hardware; add a complete clean-host installer and a coordinated domain/NIC/profile editor that owns the corresponding phc2sys lifecycle.
+- Validate the fresh-host installer, managed engine and recovery on real Ubuntu hardware; implement reviewed migration of existing Grandmasters and automatic leap-second handling.
 - Add optional PTP client discovery/telemetry and validate profile-specific behavior.
 
 Original code: MIT. See repository [LICENSE](../LICENSE) and [third-party notices](../THIRD_PARTY.md).

@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { settingsFromEnv, collect, discoverInterfaces } from './monitor.mjs';
 import { readJson } from './admin-broker.mjs';
 
-const VERSION = '0.2.0';
+const VERSION = '0.3.0';
 const publicDir = new URL('./public/', import.meta.url);
 const ASSETS = new Map([['/', ['index.html', 'text/html; charset=utf-8']], ['/style.css', ['style.css', 'text/css; charset=utf-8']], ['/app.js', ['app.js', 'text/javascript; charset=utf-8']], ['/admin.js', ['admin.js', 'text/javascript; charset=utf-8']]]);
 
@@ -12,7 +12,7 @@ const local = ip => ['127.0.0.1','::1','::ffff:127.0.0.1'].includes(ip);
 function proxyAdmin(method,path,authorization,body){
   return new Promise(resolve=>{
     const data=body===undefined?null:JSON.stringify(body);
-    const req=http.request({socketPath:'/run/velvet-open-ptp-admin.sock',method,path,headers:{authorization,...(data?{'Content-Type':'application/json','Content-Length':Buffer.byteLength(data)}:{})},timeout:240000},res=>{
+    const req=http.request({socketPath:'/run/velvet-open-ptp-admin.sock',method,path,headers:{authorization,...(data?{'Content-Type':'application/json','Content-Length':Buffer.byteLength(data)}:{})},timeout:600000},res=>{
       const chunks=[];let size=0;res.on('data',chunk=>{size+=chunk.length;if(size>131072)res.destroy();else chunks.push(chunk);});
       res.on('end',()=>{try{resolve({code:res.statusCode,data:JSON.parse(Buffer.concat(chunks).toString('utf8'))});}catch{resolve({code:502,data:{error:'Invalid management response.'}});}});
       res.on('error',()=>resolve({code:502,data:{error:'Management response interrupted.'}}));

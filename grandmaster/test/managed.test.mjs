@@ -1,0 +1,67 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {execFileSync} from 'node:child_process';
+import {mkdtemp,readFile,rm,rmdir} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {fileURLToPath} from 'node:url';
+import {defaultManaged,renderManaged,parseManaged,editManaged,phcArgs,ptpArgs,MANAGED_CONFIG,MANAGED_UNIT} from '../managed-model.mjs';
+import {superviseManaged,phcStartupReady,managedMasterReady} from '../managed-engine.mjs';
+import {createAdminManager} from '../admin-manager.mjs';
+import {parsePhcSamples} from '../monitor.mjs';
+const config=defaultManaged({domain:10,interface:'eth0',utcOffset:37});
+const text=renderManaged(config);
+function management(v){return `aabbcc.fffe.ddeeff-0 seq 0 RESPONSE MANAGEMENT DEFAULT_DATA_SET\n domainNumber ${v.domain}\n priority1 ${v.priority1}\n priority2 ${v.priority2}\naabbcc.fffe.ddeeff-1 seq 1 RESPONSE MANAGEMENT PORT_DATA_SET\n portState MASTER\n delayMechanism ${v.delayMechanism==='E2E'?1:2}\n logSyncInterval ${v.logSyncInterval}\n logAnnounceInterval ${v.logAnnounceInterval}\n logMinDelayReqInterval ${v.logMinDelayReqInterval}\naabbcc.fffe.ddeeff-1 seq 2 RESPONSE MANAGEMENT PORT_PROPERTIES_NP\n portIdentity aabbcc.fffe.ddeeff-1\n interface ${v.interface}\naabbcc.fffe.ddeeff-0 seq 3 RESPONSE MANAGEMENT TIME_PROPERTIES_DATA_SET\n currentUtcOffset ${v.utcOffset}\n ptpTimescale 1\n`;}
+test('managed profile owns only a conservative single-interface hardware Grandmaster and round-trips exactly',()=>{
+  assert.deepEqual(parseManaged(text),config);assert.match(text,/clockClass 248\nclockAccuracy 0xFE/);assert.match(text,/time_stamping hardware/);assert.match(text,/\[eth0\]\nserverOnly 1/);
+  const updated=parseManaged(editManaged(text,{priority1:99},{domain:11,interface:'eth1',transport:'L2',delayMechanism:'P2P',utcOffset:37}));assert.equal(updated.domain,11);assert.equal(updated.interface,'eth1');assert.equal(updated.priority1,99);assert.equal(updated.transport,'L2');
+  assert.deepEqual(phcArgs(updated).slice(0,6),['-s','CLOCK_REALTIME','-c','eth1','-O','37']);assert.deepEqual(ptpArgs().slice(0,2),['-f',MANAGED_CONFIG]);
+  for(const profile of [{domain:256},{interface:'eth0\nserverOnly 0'},{interface:'lo'},{transport:'arbitrary'},{utcOffset:37.5},{extra:'unsafe'}])assert.throws(()=>editManaged(text,{},profile));assert.throws(()=>editManaged(text,{clockClass:6},{}));assert.throws(()=>parseManaged(text.replace('clockClass 248','clockClass 6')));assert.throws(()=>parseManaged(text+'# external edit\n'));
+});
+test('fresh provisioning generates a complete profile and preferred NTP source in a staging directory only',async()=>{
+  const stage=await mkdtemp(join(tmpdir(),'velvet-profile-test-'));
+  const profile=join(stage,'velvet-grandmaster.conf'),source=join(stage,'velvet-open-ptp.sources');
+  try{
+    execFileSync(process.execPath,[fileURLToPath(new URL('../deploy/generate-profile.mjs',import.meta.url)),stage,'eth0','10','37','192.0.2.1','UDPv4','E2E']);
+    assert.deepEqual(parseManaged(await readFile(profile,'utf8')),config);assert.match(await readFile(source,'utf8'),/^server 192\.0\.2\.1 iburst prefer$/m);
+  }finally{await rm(profile,{force:true});await rm(source,{force:true});await rmdir(stage);}
+});
+test('live managed readiness validates domain, interface, role, time scale, offset and delay mechanism',()=>{
+  const actual=management(config);assert.equal(managedMasterReady(actual,config),true);
+  for(const wrong of [actual.replace('domainNumber 10','domainNumber 11'),actual.replace('interface eth0','interface eth1'),actual.replace('portState MASTER','portState LISTENING'),actual.replace('currentUtcOffset 37','currentUtcOffset 0'),actual.replace('ptpTimescale 1','ptpTimescale 0'),actual.replace('delayMechanism 1','delayMechanism 2')])assert.equal(managedMasterReady(wrong,config),false);
+  const sample=parsePhcSamples(`${new Date().toISOString()} host node[1]: phc2sys[2]: phc2sys[123.10]: eth0 rms 150 max 500 freq -21000 +/- 10 delay 324 +/- 3`)[0];assert.equal(phcStartupReady(sample,'eth0'),true);assert.equal(phcStartupReady(sample,'eth1'),false);assert.equal(phcStartupReady({...sample,rmsNs:20000},'eth0'),false);
+});
+function lifecycle(){
+  const events=[];let phcExit,ptpExit,ready;
+  const notified=new Promise(resolve=>{ready=resolve;});
+  const phc={name:'phc2sys',finished:new Promise(resolve=>{phcExit=resolve;}),stop:async()=>{events.push('stop-phc');}};
+  const ptp={name:'ptp4l',finished:new Promise(resolve=>{ptpExit=resolve;}),stop:async()=>{events.push('stop-ptp');}};
+  const deps={preflight:async()=>{events.push('check-ntp');},startPhc:()=>{events.push('start-phc');return phc;},waitPhc:async()=>{events.push('verify-phc');},startPtp:()=>{events.push('start-ptp');return ptp;},waitMaster:async()=>{events.push('verify-master');},notifyReady:async()=>{events.push('notify');ready();},health:()=>new Promise(()=>{})};
+  return{events,deps,notified,phcExit,ptpExit};
+}
+test('managed supervisor gates PTP startup on PHC readiness, then shuts down PTP when PHC dies',async()=>{
+  const f=lifecycle();const running=superviseManaged(config,f.deps);const result=assert.rejects(running,/phc2sys exited/);await f.notified;assert.deepEqual(f.events,['check-ntp','start-phc','verify-phc','start-ptp','verify-master','notify']);f.phcExit('1');await result;assert.deepEqual(f.events.slice(-2),['stop-ptp','stop-phc']);
+});
+test('failed NTP/PHC preflight does not start PTP; graceful stop closes both children',async()=>{
+  const a=lifecycle();a.deps.waitPhc=async()=>{throw Error('PHC not ready');};await assert.rejects(superviseManaged(config,a.deps),/PHC not ready/);assert.deepEqual(a.events,['check-ntp','start-phc','stop-phc']);
+  const b=lifecycle();b.deps.preflight=async()=>{throw Error('NTP unavailable');};await assert.rejects(superviseManaged(config,b.deps),/NTP unavailable/);assert.equal(b.events.length,0);
+  const c=lifecycle(),controller=new AbortController();const running=superviseManaged(config,c.deps,controller.signal);await c.notified;controller.abort();await running;assert.deepEqual(c.events.slice(-2),['stop-ptp','stop-phc']);
+});
+function fixture(active=true){
+  const files=new Map([[MANAGED_CONFIG,{text,mode:0o644}],['/etc/chrony/chrony.conf',{text:'sourcedir /etc/chrony/sources.d\n',mode:0o644}]]),writes=[],commands=[];
+  const nics=['eth0','eth1'].map((name,i)=>({name,link:'up',available:true,hardwareTimestamping:true,phcDevice:`/dev/ptp${i}`}));let failRestart=false;
+  const manager=createAdminManager({settings:{configPath:MANAGED_CONFIG,service:MANAGED_UNIT},read:async(p,optional)=>files.get(p)??(optional?{text:null,mode:0o644}:Promise.reject(Error('missing'))),replace:async(p,t,mode)=>{writes.push([p,t]);if(t===null)files.delete(p);else files.set(p,{text:t,mode});},checkDir:async()=>{},delay:async()=>{},scan:async()=>nics,command:async(file,args)=>{commands.push([file,args]);if(args[0]==='is-active')return {ok:active,stdout:''};if(args[0]==='show')return {ok:true,stdout:'inactive\n'};if(args[0]==='restart'&&failRestart){failRestart=false;return{ok:false,stdout:''};}return{ok:true,stdout:file.endsWith('/pmc')?management(parseManaged(files.get(MANAGED_CONFIG).text)):''};}});
+  return{manager,files,writes,commands,nics,fail:()=>{failRestart=true;}};
+}
+test('managed profile edits validate the NIC, use the new domain and roll back the whole profile',async()=>{
+  const f=fixture(),old=await f.manager.status();assert.equal(old.engineMode,'managed');assert.equal(old.profile.domain,10);assert.equal(old.interfaces.length,2);
+  await assert.rejects(f.manager.preview({revision:old.revision,profile:{interface:'eth2'}}),/not up/);assert.equal(f.writes.length,0);
+  const body={revision:old.revision,profile:{domain:23,interface:'eth1',transport:'L2',delayMechanism:'P2P'}};
+  const p=await f.manager.preview(body);assert.ok(p.ptpRestart);assert.equal(p.changes.find(c=>c.field==='domain').after,23);assert.equal(f.writes.length,0);
+  await f.manager.apply({...body,confirm:true});const next=await f.manager.status();assert.equal(next.profile.interface,'eth1');assert.equal(next.profile.domain,23);assert.ok(f.commands.some(([file,args])=>file.endsWith('/pmc')&&args.includes('23')));assert.equal(next.rollbackAvailable,true);
+  await f.manager.rollback({confirm:true,revision:next.revision});assert.equal(f.files.get(MANAGED_CONFIG).text,text);
+});
+test('stopped managed clock can stage configuration without starting or restarting PTP',async()=>{
+  const f=fixture(false),s=await f.manager.status(),body={revision:s.revision,profile:{domain:45}};const p=await f.manager.preview(body);assert.equal(p.ptpChanged,true);assert.equal(p.ptpRestart,false);const result=await f.manager.apply({...body,confirm:true});assert.match(result.message,/remains stopped/);assert.equal(parseManaged(f.files.get(MANAGED_CONFIG).text).domain,45);assert.ok(!f.commands.some(([,args])=>['start','restart'].includes(args[0])));
+});
+test('failed managed restart restores the complete original profile',async()=>{const f=fixture(),s=await f.manager.status();f.fail();await assert.rejects(f.manager.apply({revision:s.revision,profile:{domain:22,interface:'eth1'},confirm:true}),/Previous configuration restored/);assert.equal(f.files.get(MANAGED_CONFIG).text,text);assert.equal(f.commands.filter(([,a])=>a[0]==='restart').length,2);});

@@ -1,16 +1,29 @@
 const $=id=>document.getElementById(id);
 const labels={priority1:'Priority 1',priority2:'Priority 2',logAnnounceInterval:'Announce log interval',logSyncInterval:'Sync log interval',logMinDelayReqInterval:'Minimum delay request log interval'};
+const profileLabels={domain:'PTP domain',interface:'Network interface',transport:'Transport',delayMechanism:'Delay mechanism',utcOffset:'TAI − UTC offset (s)'};
 let token='',config=null,pending=null,busy=false;
 const say=(text,tone='')=>{$('admin-message').textContent=text;$('admin-message').className=`form-note ${tone}`;};
 const setState=(text,tone='')=>{$('admin-state').textContent=text;$('admin-state').className=`pill ${tone}`;};
 const el=(tag,text,cls)=>{const n=document.createElement(tag);if(text!==undefined)n.textContent=text;if(cls)n.className=cls;return n;};
 async function api(action,body){
-  const res=await fetch(`/api/admin/${action}`,{method:body===undefined?'GET':'POST',headers:{Authorization:`Bearer ${token}`,...(body===undefined?{}:{'Content-Type':'application/json'})},...(body===undefined?{}:{body:JSON.stringify(body)}),cache:'no-store',signal:AbortSignal.timeout(245000)});
+  const res=await fetch(`/api/admin/${action}`,{method:body===undefined?'GET':'POST',headers:{Authorization:`Bearer ${token}`,...(body===undefined?{}:{'Content-Type':'application/json'})},...(body===undefined?{}:{body:JSON.stringify(body)}),cache:'no-store',signal:AbortSignal.timeout(605000)});
   const data=await res.json(); if(!res.ok)throw Error(data.error||`Request failed (${res.status})`);return data;
 }
 function setBusy(next){busy=next;for(const button of $('admin-panel').querySelectorAll('button'))button.disabled=next;if(!next){$('admin-apply').disabled=!pending;$('admin-rollback').disabled=!config?.rollbackAvailable;$('ntp-add').disabled=!config?.ntpAvailable||$('ntp-editor').children.length>=8;}}
 function invalidate(){pending=null;$('admin-apply').disabled=true;$('preview-output').replaceChildren(el('p','Review changes before applying.'));}
 function profileFields(pairs){$('admin-profile').replaceChildren(...pairs.flatMap(([label,value])=>[el('dt',label),el('dd',value||'—')]));}
+function renderProfile(next){
+  const editor=$('profile-editor'),managed=next.engineMode==='managed';
+  $('engine-mode').textContent=managed?'MANAGED':'ADOPTED';$('engine-mode').className=`pill ${managed?'good':''}`;
+  $('profile-note').textContent=managed?'The engine coordinates PTP and PHC on the selected interface. Use the correct TAI–UTC offset; changing the domain, transport or interface interrupts PTP. No named broadcast profile compliance is implied.':'Existing LinuxPTP setup. Domain, interface and transport remain read-only until a planned migration.';
+  editor.hidden=!managed;editor.replaceChildren();if(!managed)return;
+  for(const [key,title] of Object.entries(profileLabels)){
+    const label=el('label',title);let input;
+    if(['domain','utcOffset'].includes(key)){input=el('input');input.type='number';input.min='0';input.max=key==='domain'?'255':'99';input.step='1';input.required=true;}
+    else {input=el('select');const choices=key==='interface'?next.interfaces.filter(i=>i.available&&i.hardwareTimestamping&&i.phcDevice&&i.link==='up').map(i=>({value:i.name,text:`${i.name} (${i.phcDevice})`})):(key==='transport'?next.transports:next.delayMechanisms).map(v=>({value:v,text:v}));if(!choices.some(o=>o.value===next.profile[key]))choices.unshift({value:next.profile[key],text:`${next.profile[key]} (current)`});for(const choice of choices){const option=el('option',choice.text);option.value=choice.value;input.append(option);}}
+    input.value=String(next.profile[key]);input.dataset.profile=key;input.addEventListener('input',invalidate);input.addEventListener('change',invalidate);label.append(input);editor.append(label);
+  }
+}
 function sourceRow(row={host:'',prefer:false}){
   const wrap=el('div',undefined,'source-row');
   const host=el('input');host.type='text';host.maxLength=253;host.placeholder='NTP hostname or IP';host.value=row.host;host.setAttribute('aria-label','NTP server hostname or IP');host.className='source-host';
@@ -22,6 +35,7 @@ function sourceRow(row={host:'',prefer:false}){
 function renderConfig(next){
   config=next;pending=null;$('admin-panel').hidden=false;setState('UNLOCKED','good');$('admin-login').hidden=true;$('admin-hint').textContent='Management session is active. The token is kept in memory only.';
   $('admin-revision').textContent=`Revision ${next.revision.slice(0,12)}`;profileFields([['PTP domain',next.domain],['Interface',next.interface],['Transport',next.transport],['Delay mechanism',next.delayMechanism]]);
+  renderProfile(next);
   $('ptp-editor').replaceChildren(...Object.entries(labels).map(([key,title])=>{const label=el('label',title);const input=el('input');input.type='number';input.step='1';input.min=String(next.limits[key].min);input.max=String(next.limits[key].max);input.value=next.ptp[key]??'';input.dataset.key=key;input.disabled=!next.editable[key];input.addEventListener('input',invalidate);label.append(input);if(input.disabled)label.append(el('small','Not editable in this configuration.','muted'));return label;}));
   $('ntp-editor').replaceChildren(...next.ntp.map(sourceRow));$('ntp-add').disabled=!next.ntpAvailable||next.ntp.length>=8;$('ntp-manage-note').textContent=next.ntpAvailable?'At most one of these managed sources can be preferred.':next.ntpReason;
   $('admin-service-name').textContent=next.unit;$('admin-rollback').disabled=!next.rollbackAvailable;
@@ -29,7 +43,7 @@ function renderConfig(next){
 }
 function gather(){
   const ptp={};for(const input of $('ptp-editor').querySelectorAll('input:not(:disabled)')){if(!input.checkValidity()||input.value==='')throw Error('Check the PTP interval and priority values.');ptp[input.dataset.key]=Number(input.value);}
-  const body={revision:config.revision,ptp};if(config.ntpAvailable)body.ntp=[...$('ntp-editor').children].map(row=>({host:row.querySelector('.source-host').value.trim(),prefer:row.querySelector('.source-prefer').checked}));return body;
+  const body={revision:config.revision,ptp};if(config.engineMode==='managed'){body.profile={};for(const input of $('profile-editor').querySelectorAll('[data-profile]')){if(!input.checkValidity()||input.value==='')throw Error('Check the managed PTP profile values.');body.profile[input.dataset.profile]=input.type==='number'?Number(input.value):input.value;}}if(config.ntpAvailable)body.ntp=[...$('ntp-editor').children].map(row=>({host:row.querySelector('.source-host').value.trim(),prefer:row.querySelector('.source-prefer').checked}));return body;
 }
 async function reload(){renderConfig(await api('config'));}
 async function operation(fn){if(busy)return;setBusy(true);try{await fn();}catch(e){say(e.message,'bad');}finally{setBusy(false);}}
@@ -47,10 +61,10 @@ $('admin-reload').addEventListener('click',()=>operation(async()=>{await reload(
 $('ntp-add').addEventListener('click',()=>{if($('ntp-editor').children.length<8){const row=sourceRow();$('ntp-editor').append(row);row.querySelector('input').focus();invalidate();$('ntp-add').disabled=$('ntp-editor').children.length>=8;}});
 $('admin-preview').addEventListener('click',()=>operation(async()=>{
   invalidate();const body=gather(),result=await api('preview',body);const output=$('preview-output');output.replaceChildren();
-  if(!result.ptpRestart&&!result.ntpReload){output.append(el('p','No changes detected.'));return;}
-  if(result.changes.length){const table=el('table');const head=el('thead'),tr=el('tr');for(const h of ['Parameter','Current','Proposed'])tr.append(el('th',h));head.append(tr);const tbody=el('tbody');for(const change of result.changes){const row=el('tr');row.append(el('td',labels[change.field]||change.field),el('td',String(change.before)),el('td',String(change.after)));tbody.append(row);}table.append(head,tbody);output.append(table);}
+  if(!result.ptpChanged&&!result.ptpRestart&&!result.ntpReload){output.append(el('p','No changes detected.'));return;}
+  if(result.changes.length){const table=el('table');const head=el('thead'),tr=el('tr');for(const h of ['Parameter','Current','Proposed'])tr.append(el('th',h));head.append(tr);const tbody=el('tbody');for(const change of result.changes){const row=el('tr');row.append(el('td',labels[change.field]||profileLabels[change.field]||change.field),el('td',String(change.before)),el('td',String(change.after)));tbody.append(row);}table.append(head,tbody);output.append(table);}
   if(result.ntpReload){const text=rows=>rows.length?rows.map(r=>`${r.host}${r.prefer?' (preferred)':''}`).join(', '):'None';output.append(el('p',`Managed NTP sources: ${text(result.ntpBefore)} → ${text(result.ntpAfter)}`));}
-  output.append(el('p',result.ptpRestart?'PTP distribution will be interrupted during restart. A backup will be created before applying.':'Chrony will reload managed sources. Existing sources are preserved.','warn'));
+  output.append(el('p',result.ptpRestart?'PTP distribution will be interrupted during restart. A backup will be created before applying.':result.ptpChanged?'The managed engine is stopped. The new profile will be saved without starting PTP.':'Chrony will reload managed sources. Existing sources are preserved.','warn'));
   pending=body;say('Preview ready. Review the impact before applying.','good');
 }));
 $('admin-apply').addEventListener('click',()=>{if(!pending||busy||!window.confirm('Apply the reviewed changes? PTP changes may interrupt distribution.'))return;const body={...pending,confirm:true};operation(async()=>{say('Applying changes and checking services…');const result=await api('apply',body);await reload();say(result.message,'good');});});

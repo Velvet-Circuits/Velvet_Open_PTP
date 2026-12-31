@@ -1,0 +1,23 @@
+[Unit]
+Description=Velvet Open PTP managed Grandmaster (LinuxPTP and PHC servo)
+After=network-online.target chrony.service
+Wants=network-online.target
+Requires=chrony.service
+
+[Service]
+Type=notify
+NotifyAccess=all
+User=root
+Group=root
+ExecStart=/usr/bin/node /opt/velvet-open-ptp/grandmaster/managed-engine.mjs
+StateDirectory=velvet-ptp-grandmaster
+StateDirectoryMode=0700
+NoNewPrivileges=yes
+CapabilityBoundingSet=CAP_SYS_TIME CAP_NET_ADMIN CAP_NET_RAW CAP_NET_BIND_SERVICE CAP_SYS_NICE
+TimeoutStartSec=180s
+TimeoutStopSec=15s
+Restart=no
+KillMode=control-group
+
+[Install]
+WantedBy=multi-user.target

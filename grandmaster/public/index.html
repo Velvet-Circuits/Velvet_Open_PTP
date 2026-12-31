@@ -15,7 +15,7 @@
     <nav aria-label="Dashboard sections">
       <a href="#overview">Overview</a><a href="#ptp">PTP clock</a><a href="#reference">NTP reference</a><a href="#hardware">Network hardware</a><a href="#alerts">Alerts</a><a href="#configuration">Configuration</a><a href="#diagnostics">Diagnostics</a>
     </nav>
-    <div class="sidebar-footer"><span class="tiny-dot"></span>Grandmaster management<br><small>v0.2.0 · MIT</small></div>
+    <div class="sidebar-footer"><span class="tiny-dot"></span>Grandmaster management<br><small>v0.3.0 · MIT</small></div>
   </aside>
   <main>
     <header id="overview" class="header"><div><div class="eyebrow">PRECISION TIME PROTOCOL</div><h1>Grandmaster</h1><p id="sample-status" aria-live="polite">Waiting for the first sample…</p></div><div class="pill" id="overall">CONNECTING</div></header>
@@ -44,7 +44,7 @@
       <div id="admin-panel" hidden>
         <div class="section-head admin-toolbar"><span class="muted" id="admin-revision"></span><div class="actions"><button id="admin-reload" type="button">Reload configuration</button><button id="admin-lock" type="button">Lock</button></div></div>
         <div class="split">
-          <article class="card"><h3>PTP profile and timing</h3><dl id="admin-profile" class="fields"></dl><p class="muted form-note">Domain, interface and transport remain read-only for adopted installations.</p><div id="ptp-editor" class="editor-grid"></div></article>
+          <article class="card"><div class="card-head"><h3>PTP profile and timing</h3><span id="engine-mode" class="pill">ADOPTED</span></div><dl id="admin-profile" class="fields"></dl><p id="profile-note" class="muted form-note"></p><div id="profile-editor" class="editor-grid" hidden></div><div id="ptp-editor" class="editor-grid"></div></article>
           <article class="card"><h3>Managed NTP reference sources</h3><p class="muted form-note">Add or remove Velvet-managed NTP servers. Existing Chrony sources remain untouched.</p><div id="ntp-editor" class="source-editor"></div><button id="ntp-add" type="button">Add source</button><p id="ntp-manage-note" class="muted form-note"></p></article>
         </div>
         <article class="card wide"><div class="section-head"><h3>Review changes</h3><button id="admin-preview" type="button">Preview changes</button></div><div id="preview-output" class="preview-output muted" aria-live="polite">No preview yet.</div><div class="actions"><button class="primary" id="admin-apply" type="button" disabled>Apply reviewed changes</button><button id="admin-rollback" type="button" disabled>Restore previous configuration</button></div></article>
