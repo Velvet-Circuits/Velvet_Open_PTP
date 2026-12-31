@@ -52,6 +52,7 @@ function render(snapshot, meta) {
   fields('hardware-fields', [['Network interface', hw.interface], ['Link state', hw.link], ['PHC device', hw.phcDevice], ['Timestamp provider index', hw.providerIndex], ['Timestamp provider qualifier', hw.providerQualifier], ['Timestamp source', hw.providerSource], ['Hardware TX capability', yesNo(hw.txHardware, hw.available)], ['Hardware RX capability', yesNo(hw.rxHardware, hw.available)], ['Raw hardware clock capability', yesNo(hw.rawHardware, hw.available)]]);
   fields('phc-fields', [['Clock', phc?.clock], ['Measurement mode', phc ? summary ? 'Summary' : 'Individual sample' : dash], ['RMS offset', number(phc?.rmsNs, 0, ' ns')], ['Max absolute offset', number(phc?.maxNs, 0, ' ns')], ['Signed offset', number(phc?.offsetNs, 0, ' ns')], ['Frequency correction', number(phc?.freqPpb, 0, ' ppb')], ['Frequency standard deviation', number(phc?.freqStdPpb, 0, ' ppb')], ['Clock reading delay', number(phc?.delayNs, 0, ' ns')], ['Delay standard deviation', number(phc?.delayStdNs, 0, ' ns')], ['Sample time', phc?.sampledAt ? new Date(phc.sampledAt).toLocaleString() : dash]]);
   list('diagnostics-list', (snapshot.diagnostics || []).map(x => ({ name: x.name, state: x.status, message: x.message })), true);
+  window.dispatchEvent(new CustomEvent('velvet:status',{detail:{snapshot,stale:old}}));
 }
 
 function chart(id, field, color, unit, secondary = null, nonnegative = false) {
@@ -80,9 +81,10 @@ async function refresh() {
     const meta = await statusResponse.json(), samples = await historyResponse.json();
     if (meta.snapshot) render(meta.snapshot, meta); else { value('overall', 'WAITING', 'warn'); value('sample-status', meta.lastFailure || 'Waiting for first sample…'); }
     history = Array.isArray(samples.points) ? samples.points : []; charts();
-  } catch { value('overall', 'DISCONNECTED', 'bad'); value('sample-status', 'The dashboard could not reach the monitoring service. Displayed values may be stale.'); }
+  } catch { value('overall', 'DISCONNECTED', 'bad'); value('sample-status', 'The dashboard could not reach the monitoring service. Displayed values may be stale.'); window.dispatchEvent(new CustomEvent('velvet:status',{detail:{snapshot:lastSnapshot,stale:true}})); }
   finally { busy = false; }
 }
-$('download').addEventListener('click', () => { if (!lastSnapshot) return; const url = URL.createObjectURL(new Blob([JSON.stringify({ version: '0.1.4', snapshot: lastSnapshot, history }, null, 2)], { type: 'application/json' })); const a = document.createElement('a'); a.href = url; a.download = `velvet-open-ptp-${Date.now()}.json`; a.click(); setTimeout(() => URL.revokeObjectURL(url), 1000); });
+$('download').addEventListener('click', () => { if (!lastSnapshot) return; const url = URL.createObjectURL(new Blob([JSON.stringify({ version: '0.2.0', snapshot: lastSnapshot, history }, null, 2)], { type: 'application/json' })); const a = document.createElement('a'); a.href = url; a.download = `velvet-open-ptp-${Date.now()}.json`; a.click(); setTimeout(() => URL.revokeObjectURL(url), 1000); });
+$('scan-interfaces').addEventListener('click',async()=>{const btn=$('scan-interfaces');btn.disabled=true;value('scan-note','Scanning network interfaces…');try{const res=await fetch('/api/interfaces',{signal:AbortSignal.timeout(15000),cache:'no-store'});const report=await res.json();if(!res.ok)throw Error(report.error);table('interfaces-body',report.interfaces.map(i=>[i.name,i.link,i.phcDevice,i.available?i.hardwareTimestamping?'Supported':'Limited':'Unavailable']),4);value('scan-note','Hardware capabilities only; the active clock interface is not changed.');}catch(e){value('scan-note',e.message||'Scan failed','warn');}finally{btn.disabled=false;}});
 new ResizeObserver(charts).observe($('ntp-chart')); new ResizeObserver(charts).observe($('phc-chart'));
 refresh(); setInterval(refresh, 5000);

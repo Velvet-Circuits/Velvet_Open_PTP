@@ -1,0 +1,12 @@
+[Unit]
+Description=Velvet Open PTP local management socket
+
+[Socket]
+ListenStream=/run/velvet-open-ptp-admin.sock
+SocketUser=root
+SocketGroup=velvet-ptp-admin
+SocketMode=0660
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target

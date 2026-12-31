@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { readFile, mkdtemp, rm } from 'node:fs/promises';
+import { readFile, mkdtemp, rm, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 
 const CONFIG_KEYS = ['domainNumber', 'network_transport', 'delay_mechanism', 'time_stamping', 'twoStepFlag', 'priority1', 'priority2', 'clockClass', 'clockAccuracy', 'logAnnounceInterval', 'logSyncInterval', 'logMinDelayReqInterval', 'ptp_minor_version', 'transportSpecific', 'uds_ro_address', 'serverOnly', 'masterOnly'];
@@ -110,6 +110,15 @@ function integer(value, fallback, min, max) {
 
 const safeUnit = (name, fallback) => /^[\w.@-]+\.service$/.test(name ?? '') ? name : fallback;
 const safeInterface = name => typeof name === 'string' && /^[A-Za-z0-9_.:-]{1,15}$/.test(name);
+
+export async function discoverInterfaces(runner=run, filesystem={readFile,readdir}) {
+  const names=(await filesystem.readdir('/sys/class/net')).filter(name=>name!=='lo'&&safeInterface(name)).sort().slice(0,32);
+  return Promise.all(names.map(async name=>{
+    let link=null;try{link=(await filesystem.readFile(`/sys/class/net/${name}/operstate`,'utf8')).trim();}catch{}
+    const r=await runner('ethtool',['-T',name]);const h=parseHardware(r.stdout);
+    return {name,link,available:r.ok,phcDevice:h.phcDevice,hardwareTimestamping:r.ok&&h.txHardware&&h.rxHardware&&h.rawHardware};
+  }));
+}
 
 export function settingsFromEnv(env = process.env) {
   return { configPath: env.VELVET_PTP_CONFIG || '/etc/linuxptp/grandmaster.conf', domainOverride: env.VELVET_PTP_DOMAIN, socketOverride: env.VELVET_PTP_RO_SOCKET, interfaceOverride: env.VELVET_PTP_INTERFACE, runtimeDir: env.VELVET_RUNTIME_DIR || '/run/velvet-open-ptp', service: safeUnit(env.VELVET_PTP_SERVICE, 'ptp-grandmaster.service'), statusSnapshot: '/run/velvet-open-ptp-status/latest.json', phcSnapshot: env.VELVET_PHC_SNAPSHOT || '/run/velvet-open-ptp-phc/latest.json', collectPhcLog: env.VELVET_PHC_LOG === '1' };

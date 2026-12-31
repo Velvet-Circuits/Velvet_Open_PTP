@@ -14,8 +14,8 @@ for tool in pmc chronyc ethtool systemctl; do command -v "$tool" >/dev/null || e
 root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 target=/opt/velvet-open-ptp/grandmaster
 install -d -m 0755 "$target" "$target/public" /etc/velvet-open-ptp
-install -m 0644 "$root"/{server.mjs,monitor.mjs,phc-collector.mjs,status-collector.mjs,package.json} "$target/"
-install -m 0644 "$root/public"/{index.html,style.css,app.js} "$target/public/"
+install -m 0644 "$root"/{server.mjs,monitor.mjs,phc-collector.mjs,status-collector.mjs,admin-model.mjs,admin-manager.mjs,admin-broker.mjs,package.json} "$target/"
+install -m 0644 "$root/public"/{index.html,style.css,app.js,admin.js} "$target/public/"
 if [[ ! -e /etc/velvet-open-ptp/dashboard.env ]]; then
   install -m 0644 "$root/deploy/dashboard.env" /etc/velvet-open-ptp/dashboard.env
   sed -i "s/^VELVET_LISTEN_HOST=.*/VELVET_LISTEN_HOST=$host/" /etc/velvet-open-ptp/dashboard.env
@@ -28,6 +28,7 @@ systemctl enable velvet-open-ptp.service
 systemctl restart velvet-open-ptp.service
 systemctl --no-pager status velvet-open-ptp.service || true
 echo "Dashboard config: /etc/velvet-open-ptp/dashboard.env"
-echo "Port: 8788 by default. This preview has no authentication; use a trusted management network or SSH tunnel."
+echo "Monitoring port: 8788 by default. Read-only monitoring has no authentication; use a trusted management network or SSH tunnel."
 echo "Existing PTP and NTP configurations and services have not been modified."
 echo "Enable live PTP and systemd status: sudo bash deploy/enable-status-monitoring.sh"
+echo "Optional local administration: sudo bash deploy/enable-management.sh"

@@ -7,14 +7,15 @@
   <title>Velvet Open PTP · Grandmaster</title>
   <link rel="stylesheet" href="/style.css">
   <script type="module" src="/app.js"></script>
+  <script type="module" src="/admin.js"></script>
 </head>
 <body>
   <aside class="sidebar">
     <a class="brand" href="#overview"><span class="brand-mark" aria-hidden="true">V</span><span>velvet<span class="brand-light"> circuits</span><small>OPEN PTP</small></span></a>
     <nav aria-label="Dashboard sections">
-      <a href="#overview">Overview</a><a href="#ptp">PTP clock</a><a href="#reference">NTP reference</a><a href="#hardware">Network hardware</a><a href="#diagnostics">Diagnostics</a>
+      <a href="#overview">Overview</a><a href="#ptp">PTP clock</a><a href="#reference">NTP reference</a><a href="#hardware">Network hardware</a><a href="#alerts">Alerts</a><a href="#configuration">Configuration</a><a href="#diagnostics">Diagnostics</a>
     </nav>
-    <div class="sidebar-footer"><span class="tiny-dot"></span>Read-only dashboard<br><small>v0.1.4 · MIT</small></div>
+    <div class="sidebar-footer"><span class="tiny-dot"></span>Grandmaster management<br><small>v0.2.0 · MIT</small></div>
   </aside>
   <main>
     <header id="overview" class="header"><div><div class="eyebrow">PRECISION TIME PROTOCOL</div><h1>Grandmaster</h1><p id="sample-status" aria-live="polite">Waiting for the first sample…</p></div><div class="pill" id="overall">CONNECTING</div></header>
@@ -36,7 +37,20 @@
       <article class="card"><h3>Chrony tracking</h3><dl id="ntp-fields" class="fields"></dl></article>
       <article class="card"><h3>Clock services and processes</h3><div id="services-list" class="service-list"></div></article>
     </div><article class="card wide"><h3>Time sources</h3><div class="scroll"><table><thead><tr><th>Source</th><th>Status</th><th>Stratum</th><th>Reach</th><th>Last RX</th></tr></thead><tbody id="sources-body"></tbody></table></div></article></section>
-    <section id="hardware" class="section"><h2>Network hardware</h2><div class="split"><article class="card"><h3>Timestamp provider</h3><dl id="hardware-fields" class="fields"></dl></article><article class="card"><h3>PHC servo statistics</h3><dl id="phc-fields" class="fields"></dl><p class="muted chart-note">Local clock synchronization measurements; not absolute time accuracy.</p></article></div></section>
+    <section id="hardware" class="section"><h2>Network hardware</h2><div class="split"><article class="card"><h3>Timestamp provider</h3><dl id="hardware-fields" class="fields"></dl></article><article class="card"><h3>PHC servo statistics</h3><dl id="phc-fields" class="fields"></dl><p class="muted chart-note">Local clock synchronization measurements; not absolute time accuracy.</p></article></div><article class="card wide"><div class="card-head"><h3>Available network interfaces</h3><button id="scan-interfaces" type="button">Scan interfaces</button></div><p id="scan-note" class="muted form-note">Find NICs with hardware timestamping support.</p><div class="scroll"><table><thead><tr><th>Interface</th><th>Link</th><th>PTP hardware clock</th><th>Hardware timestamping</th></tr></thead><tbody id="interfaces-body"></tbody></table></div></article></section>
+    <section id="alerts" class="section"><div class="section-head"><h2>Alerts</h2><span id="alert-summary" class="pill">WAITING</span></div><article class="card"><div class="alert-settings"><label>NTP last offset limit (µs)<input id="ntp-limit" type="number" min="1" max="1000000" value="100"></label><label>PHC RMS / absolute offset limit (ns)<input id="phc-limit" type="number" min="1" max="1000000000" value="1000"></label><button id="alert-save" type="button">Save thresholds</button></div><p class="muted">Local browser alerts; these limits are not end-to-end accuracy guarantees.</p><div id="alert-list" class="alert-list" aria-live="polite"></div></article></section>
+    <section id="configuration" class="section"><div class="section-head"><h2>Configuration</h2><span id="admin-state" class="pill">LOCKED</span></div>
+      <article id="admin-access" class="card"><h3>Administrator access</h3><p id="admin-hint" class="muted form-note">Checking local management availability…</p><form id="admin-login" class="login-form" hidden><label>Admin token<input id="admin-token" type="password" autocomplete="off" required maxlength="64" placeholder="64-character local token"></label><button type="submit">Unlock</button></form><p id="admin-message" class="form-note" role="status" aria-live="polite"></p></article>
+      <div id="admin-panel" hidden>
+        <div class="section-head admin-toolbar"><span class="muted" id="admin-revision"></span><div class="actions"><button id="admin-reload" type="button">Reload configuration</button><button id="admin-lock" type="button">Lock</button></div></div>
+        <div class="split">
+          <article class="card"><h3>PTP profile and timing</h3><dl id="admin-profile" class="fields"></dl><p class="muted form-note">Domain, interface and transport remain read-only for adopted installations.</p><div id="ptp-editor" class="editor-grid"></div></article>
+          <article class="card"><h3>Managed NTP reference sources</h3><p class="muted form-note">Add or remove Velvet-managed NTP servers. Existing Chrony sources remain untouched.</p><div id="ntp-editor" class="source-editor"></div><button id="ntp-add" type="button">Add source</button><p id="ntp-manage-note" class="muted form-note"></p></article>
+        </div>
+        <article class="card wide"><div class="section-head"><h3>Review changes</h3><button id="admin-preview" type="button">Preview changes</button></div><div id="preview-output" class="preview-output muted" aria-live="polite">No preview yet.</div><div class="actions"><button class="primary" id="admin-apply" type="button" disabled>Apply reviewed changes</button><button id="admin-rollback" type="button" disabled>Restore previous configuration</button></div></article>
+        <article class="card wide"><h3>Grandmaster service control</h3><p id="admin-service-name" class="muted form-note"></p><p class="muted form-note">Stopping or restarting the engine interrupts PTP distribution. Do not do this during a production session.</p><div class="actions"><button type="button" data-service="start">Start</button><button type="button" data-service="restart">Restart</button><button type="button" data-service="stop" class="danger">Stop</button></div></article>
+      </div>
+    </section>
     <section id="diagnostics" class="section"><div class="section-head"><h2>Diagnostics</h2><button id="download" type="button" disabled>Export snapshot</button></div><article class="card"><div id="diagnostics-list" class="diagnostics"></div></article></section>
     <footer>Velvet Open PTP · Developed by MediaNews S.r.l.</footer>
   </main>

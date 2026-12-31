@@ -1,14 +1,29 @@
 import http from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
-import { settingsFromEnv, collect } from './monitor.mjs';
+import { settingsFromEnv, collect, discoverInterfaces } from './monitor.mjs';
+import { readJson } from './admin-broker.mjs';
 
-const VERSION = '0.1.4';
+const VERSION = '0.2.0';
 const publicDir = new URL('./public/', import.meta.url);
-const ASSETS = new Map([['/', ['index.html', 'text/html; charset=utf-8']], ['/style.css', ['style.css', 'text/css; charset=utf-8']], ['/app.js', ['app.js', 'text/javascript; charset=utf-8']]]);
+const ASSETS = new Map([['/', ['index.html', 'text/html; charset=utf-8']], ['/style.css', ['style.css', 'text/css; charset=utf-8']], ['/app.js', ['app.js', 'text/javascript; charset=utf-8']], ['/admin.js', ['admin.js', 'text/javascript; charset=utf-8']]]);
 
-export function createMonitorServer({ settings = settingsFromEnv(), collectFn = collect, intervalMs = 10000, maxHistory = 360 } = {}) {
+const local = ip => ['127.0.0.1','::1','::ffff:127.0.0.1'].includes(ip);
+function proxyAdmin(method,path,authorization,body){
+  return new Promise(resolve=>{
+    const data=body===undefined?null:JSON.stringify(body);
+    const req=http.request({socketPath:'/run/velvet-open-ptp-admin.sock',method,path,headers:{authorization,...(data?{'Content-Type':'application/json','Content-Length':Buffer.byteLength(data)}:{})},timeout:240000},res=>{
+      const chunks=[];let size=0;res.on('data',chunk=>{size+=chunk.length;if(size>131072)res.destroy();else chunks.push(chunk);});
+      res.on('end',()=>{try{resolve({code:res.statusCode,data:JSON.parse(Buffer.concat(chunks).toString('utf8'))});}catch{resolve({code:502,data:{error:'Invalid management response.'}});}});
+      res.on('error',()=>resolve({code:502,data:{error:'Management response interrupted.'}}));
+    });
+    req.on('timeout',()=>req.destroy());req.on('error',()=>resolve({code:503,data:{error:'Local management broker unavailable. Check its socket and service.'}}));req.end(data||undefined);
+  });
+}
+
+export function createMonitorServer({ settings = settingsFromEnv(), collectFn = collect, intervalMs = 10000, maxHistory = 360, adminEnabled = process.env.VELVET_ADMIN_ENABLED === '1', adminProxy=proxyAdmin, adminPort=8789 } = {}) {
   let latest = null, history = [], collecting = false, closed = false, timer = null, lastFailure = null;
+  let interfaceCache=null,interfaceAt=0,interfaceScan=null;
   async function poll() {
     if (collecting || closed) return;
     collecting = true;
@@ -27,12 +42,26 @@ export function createMonitorServer({ settings = settingsFromEnv(), collectFn = 
   const server = http.createServer(async (req, res) => {
     const send = (code, type, body) => { res.writeHead(code, { ...headers, 'Content-Type': type }); res.end(req.method === 'HEAD' ? undefined : body); };
     const json = (code, value) => send(code, 'application/json; charset=utf-8', JSON.stringify(value));
-    if (!['GET', 'HEAD'].includes(req.method)) { res.setHeader('Allow', 'GET, HEAD'); return json(405, { error: 'Read-only API' }); }
     let path;
     try { path = new URL(req.url, 'http://localhost').pathname; } catch { return json(400, { error: 'Malformed request' }); }
+    if(path==='/api/admin/info'&&req.method==='GET')return json(200,{enabled:adminEnabled,local:local(req.socket.remoteAddress),port:adminPort});
+    if(path.startsWith('/api/admin/')){
+      if(!adminEnabled||!local(req.socket.remoteAddress))return json(403,{error:'Management is disabled or requires a local SSH tunnel.'});
+      if(!/^Bearer [a-f0-9]{64}$/.test(req.headers.authorization||''))return json(401,{error:'Admin token required.'});
+      const action=path.slice('/api/admin'.length);
+      if(!((req.method==='GET'&&action==='/config')||(req.method==='POST'&&['/preview','/apply','/rollback','/service'].includes(action))))return json(404,{error:'Unknown management operation.'});
+      // Reject browser cross-origin requests even if an Authorization header is supplied.
+      if(req.headers['sec-fetch-site']==='cross-site'||(req.headers.origin&&req.headers.origin!==`http://${req.headers.host}`&&req.headers.origin!==`https://${req.headers.host}`))return json(403,{error:'Cross-origin management requests are not allowed.'});
+      try {const body=req.method==='POST'?await readJson(req):undefined;const reply=await adminProxy(req.method,action,req.headers.authorization,body);return json(reply.code,reply.data);}
+      catch{return json(400,{error:'Invalid management request.'});}
+    }
+    if (!['GET', 'HEAD'].includes(req.method)) { res.setHeader('Allow', 'GET, HEAD'); return json(405, { error: 'Read-only monitoring API' }); }
     if (path === '/api/status') return json(latest ? 200 : 503, { version: VERSION, mode: 'read-only', collecting, lastFailure, intervalMs, snapshot: latest });
     if (path === '/api/history') return json(200, { points: history });
     if (path === '/api/health') return json(latest && !lastFailure ? 200 : 503, { version: VERSION, ready: Boolean(latest && !lastFailure), lastSample: latest?.timestamp ?? null });
+    if(path==='/api/interfaces'){
+      try{if(!interfaceCache||Date.now()-interfaceAt>30000){if(!interfaceScan)interfaceScan=discoverInterfaces().then(rows=>{interfaceCache=rows;interfaceAt=Date.now();return rows;}).finally(()=>{interfaceScan=null;});await interfaceScan;}return json(200,{interfaces:interfaceCache});}catch{return json(503,{error:'Network interface discovery unavailable.'});}
+    }
     const asset = ASSETS.get(path);
     if (!asset) return json(404, { error: 'Not found' });
     try { return send(200, asset[1], await readFile(new URL(asset[0], publicDir))); }
@@ -47,8 +76,15 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   const host = process.env.VELVET_LISTEN_HOST || '127.0.0.1';
   const port = Number(process.env.VELVET_LISTEN_PORT || 8788);
   const intervalMs = Number(process.env.VELVET_POLL_MS || 10000);
+  const adminPort=Number(process.env.VELVET_ADMIN_PORT||8789),adminEnabled=process.env.VELVET_ADMIN_ENABLED==='1';
   if (!Number.isInteger(port) || port < 1024 || port > 65535 || !Number.isInteger(intervalMs) || intervalMs < 5000 || intervalMs > 300000) throw Error('Invalid listen port or poll interval');
-  const server = createMonitorServer({ intervalMs });
+  const server = createMonitorServer({ intervalMs, adminEnabled, adminPort });
   server.listen(port, host, () => console.log(`Velvet Open PTP Grandmaster ${VERSION} listening on http://${host}:${port} (read-only)`));
-  for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, () => server.close(() => process.exit(0)));
+  let adminServer;
+  if(adminEnabled&&Number.isInteger(adminPort)&&adminPort>=1024&&adminPort<=65535&&adminPort!==port){
+    adminServer=http.createServer(server.listeners('request')[0]);
+    adminServer.on('error',()=>console.error('Loopback administration listener could not start.'));
+    adminServer.listen(adminPort,'127.0.0.1',()=>console.log(`Local management UI: http://127.0.0.1:${adminPort}`));
+  }
+  for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, () => {adminServer?.close();server.close(() => process.exit(0));});
 }
