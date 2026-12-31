@@ -63,7 +63,11 @@ jobs:
           for package in dist/*.deb; do dpkg-deb --info "$package"; dpkg-deb --contents "$package"; done
           # GitHub normalizes '~' in asset names. Normalize before hashing so the
           # downloaded filename matches SHA256SUMS.txt; Debian metadata is unchanged.
-          for package in dist/*~*.deb; do mv -- "$package" "${package//~/.}"; done
+          for package in dist/*~*.deb; do
+            normalized=$(printf '%s' "$package" | tr '~' '.')
+            test "$normalized" != "$package"
+            mv -- "$package" "$normalized"
+          done
           version=$(node -p "require('./source/$COMPONENT/package.json').version")
           [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
           printf '%s-v%s-preview\n' "$COMPONENT" "$version" > dist/release-tag.txt
@@ -108,7 +112,21 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           if ((git -C source rev-parse HEAD).Trim() -ne $env:SOURCE_COMMIT) { throw 'Wrong checkout' }
-          python source/windows-client/build.py --arch both --out "$env:RUNNER_TEMP/velvet-build"
+          # Windows Git may convert LF to CRLF at checkout. Re-materialize the
+          # tracked bytes without CRLF conversion; the source manifest still
+          # verifies the exact SHA-256, never an edited or normalized hash.
+          git -C source config --local core.autocrlf false
+          if ($LASTEXITCODE -ne 0) { throw 'Could not set checkout line-ending policy' }
+          git -C source checkout-index --force --all
+          if ($LASTEXITCODE -ne 0) { throw 'Could not restore tracked files' }
+          $manifest = Get-Content -Raw -LiteralPath 'source/windows-client/upstream.json' | ConvertFrom-Json
+          $patchHash = (Get-FileHash -LiteralPath 'source/windows-client/client.patch' -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($patchHash -cne $manifest.patch_sha256) { throw 'Patch digest mismatch after restoring tracked bytes' }
+          if (-not (Test-Path -LiteralPath 'source/windows-client/web/server.mjs' -PathType Leaf)) { throw 'Select a Windows source commit with its Web UI' }
+          $upstream = Join-Path $env:RUNNER_TEMP 'velvet-upstream-verified'
+          python tooling/release-tools/materialize-upstream.py --manifest source/windows-client/upstream.json --out "$upstream"
+          if ($LASTEXITCODE -ne 0) { throw 'Upstream blob verification failed' }
+          python source/windows-client/build.py --source "$upstream" --arch both --out "$env:RUNNER_TEMP/velvet-build"
           if ($LASTEXITCODE -ne 0) { throw 'Native build or tests failed' }
           $dist = Join-Path $PWD 'dist'; New-Item -ItemType Directory -Path $dist | Out-Null
           $zips = @(Get-ChildItem "$env:RUNNER_TEMP/velvet-build" -Recurse -Filter 'Velvet_Open_PTP_Windows_*-preview_*.zip')
@@ -119,6 +137,17 @@ jobs:
           if ($x64.Count -ne 1 -or $win32.Count -ne 1) { throw 'Missing x64 or Win32 package' }
           if ($x64[0].Name -cmatch '^Velvet_Open_PTP_Windows_([0-9]+\.[0-9]+\.[0-9]+)-preview_x64\.zip$') { $version = $Matches[1] } else { throw 'Unexpected ZIP version' }
           if ($win32[0].Name -ne "Velvet_Open_PTP_Windows_$version-preview_Win32.zip") { throw 'Mismatched package versions' }
+          # Reject incomplete portable/UI payloads before creating any installer.
+          $requiredFiles = @('ptpd.exe','licenses/Velvet-LICENSE.txt','web/package.json','web/server.mjs','web/manager.mjs','web/telemetry.mjs','web/Run-Engine.ps1','web/Inspect-Windows.ps1','web/EngineSupervisor.cs','web/public/index.html','web/public/style.css','web/public/app.js')
+          foreach ($zip in $zips) {
+            $archive = [System.IO.Compression.ZipFile]::OpenRead($zip.FullName)
+            try {
+              foreach ($required in $requiredFiles) {
+                $entry = $archive.GetEntry($required)
+                if ($null -eq $entry -or $entry.Length -eq 0) { throw "Missing or empty ZIP payload: $($zip.Name) - $required" }
+              }
+            } finally { $archive.Dispose() }
+          }
           $payload = Join-Path $env:RUNNER_TEMP 'velvet-setup-payload'
           Expand-Archive -LiteralPath $x64[0].FullName -DestinationPath $payload
           $iscc = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'
