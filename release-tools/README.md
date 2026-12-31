@@ -1,6 +1,6 @@
 # Preview release pipeline
 
-Each component has its own version and release tag (`grandmaster-v0.3.5-preview`, `linux-client-v0.1.0-preview`, `windows-client-v0.1.1-preview`, etc.). Releases are pre-releases, not a production endorsement. The source commit is recorded with each artifact. Do not compare version numbers across components.
+Each component has its own version and release tag (`grandmaster-v0.3.5-preview`, `linux-client-v0.1.0-preview`, `windows-client-v0.1.2-preview`, etc.). Releases are pre-releases, not a production endorsement. The source commit is recorded with each artifact. Do not compare version numbers across components.
 
 ## Linux distribution
 
