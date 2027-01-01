@@ -7,12 +7,21 @@ const kv = line => Object.fromEntries([...line.matchAll(/([a-zA-Z0-9_]+)=([^\s;]
 export class Telemetry {
   constructor(clock = () => performance.now(), onRecord = ()=>{}) { this.clock = clock; this.onRecord=onRecord; this.reset(); }
   emit(record){this.onRecord({...record,monotonicSec:(this.clock()-this.startedAt)/1000});}
-  reset() { this.state = null; this.master = null; this.sample = null; this.history = []; this.lines = []; this.rx = null; this.timestamp = null; this.caps = []; this.lastReceive = null; this.recoveryCount = 0; this.rejectedDelayCount = 0; this.startedAt = this.clock();this.segment=0;this.lastValidAt=null;this.sequence=0; }
+  reset() { this.state = null; this.master = null; this.sample = null; this.history = []; this.lines = []; this.rx = null; this.timestamp = null; this.caps = []; this.lastReceive = null; this.recoveryCount = 0; this.rejectedDelayCount = 0; this.startedAt = this.clock();this.segment=0;this.lastValidAt=null;this.sequence=0;this.fastStep=null; }
   ingest(line) {
     line = line.replace(/^\uFEFF/, '').trimEnd();
     if (!line) return;
     line = line.slice(0, 16384);
     this.lines.push(line); if (this.lines.length > MAX_LINES) this.lines.shift();
+    if (line.includes('FASTSTEP ')) {
+      const marker=kv(line.slice(line.indexOf('FASTSTEP ')+9));
+      if(!['armed','skipped','failed','applied'].includes(marker.status)||['applied','skipped','failed'].includes(this.fastStep?.status))return;
+      if(marker.status==='applied'){
+        if(!Number.isSafeInteger(marker.correction_ns)||!marker.correction_ns||Math.abs(marker.correction_ns)>=1e9)return;
+        this.sample=null;this.lastValidAt=null;this.segment++;
+      }
+      this.fastStep=marker;this.emit({kind:'event',event:'fast_initial_step',grandmaster:this.master,detail:marker});return;
+    }
     if (line.includes('RXDIAG ')) { this.rx = kv(line.slice(line.indexOf('RXDIAG ')+7)); return; }
     if (line.includes('TSCLOCK ')) { this.timestamp = kv(line.slice(line.indexOf('TSCLOCK ')+8)); return; }
     if (line.includes('TSCAP ')) { this.caps.push(line.slice(line.indexOf('TSCAP '))); if (this.caps.length > 12) this.caps.shift(); return; }
@@ -45,7 +54,7 @@ export class Telemetry {
     const fresh = running && age !== null && age <= 5000;
     const sample = this.sample ? {...this.sample, ageMs:Math.max(0,Math.round(this.clock()-this.sample.received))} : null;
     if (sample) delete sample.received;
-    return {state:this.state, master:this.master, ageMs:age, fresh, sample, history:this.history, rx:this.rx, timestamp:this.timestamp, caps:this.caps, recoveryCount:this.recoveryCount, rejectedDelayCount:this.rejectedDelayCount, lines:this.lines,
+    return {state:this.state, master:this.master, ageMs:age, fresh, sample, history:this.history, rx:this.rx, timestamp:this.timestamp, caps:this.caps, fastStep:this.fastStep,recoveryCount:this.recoveryCount, rejectedDelayCount:this.rejectedDelayCount, lines:this.lines,
       quality:!running?'STOPPED':!fresh?'WAITING / STALE':this.state!=='slv'?'LISTENING':!sample?.valid||sample.ageMs>5000?'ACQUIRING':adjustClock?'DISCIPLINING':'MONITORING'};
   }
 }

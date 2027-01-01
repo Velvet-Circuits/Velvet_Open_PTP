@@ -23,6 +23,28 @@ static BOOL WINAPI mock_set(DWORD a, BOOL d) {
     applied = d ? nominal : a; disabled = d;
     return TRUE;
 }
+static DWORD service_state = SERVICE_STOPPED;
+static BOOL query_ok = TRUE, step_ok = TRUE;
+static unsigned step_calls;
+static SYSTEMTIME last_step;
+static SC_HANDLE WINAPI mock_scm(LPCSTR a,LPCSTR b,DWORD access) {
+    (void)a;(void)b;(void)access;return (SC_HANDLE)(UINT_PTR)1;
+}
+static SC_HANDLE WINAPI mock_service(SC_HANDLE h,LPCSTR name,DWORD access) {
+    (void)h;(void)access;return !strcmp(name,"W32Time")?(SC_HANDLE)(UINT_PTR)2:NULL;
+}
+static BOOL WINAPI mock_query(SC_HANDLE h,LPSERVICE_STATUS s) {
+    (void)h; memset(s,0,sizeof(*s));s->dwCurrentState=service_state;return query_ok;
+}
+static BOOL WINAPI mock_close(SC_HANDLE h) { (void)h;return TRUE; }
+static BOOL WINAPI mock_step(const SYSTEMTIME *s) {
+    ++step_calls;last_step=*s;return step_ok;
+}
+#define OpenSCManagerA mock_scm
+#define OpenServiceA mock_service
+#define QueryServiceStatus mock_query
+#define CloseServiceHandle mock_close
+#define SetSystemTime mock_step
 #define GetSystemTimeAdjustment mock_get
 #define SetSystemTimeAdjustment mock_set
 #ifdef PTPD_V06_TIME_TESTS
@@ -112,6 +134,22 @@ int main(void) {
     CHECK(disabled && applied == nominal);
     { int old = set_calls; CHECK(ReleaseSystemTimeAdjustment()); CHECK(set_calls == old); }
     CHECK(errors == 4);
+#ifdef PTPD_V06_TIME_TESTS
+    CHECK(fastStepAdjustWin32(-200000000LL));
+    CHECK(step_calls==1 && last_step.wMilliseconds==323);
+    CHECK(fastStepAdjustWin32(200000000LL));
+    CHECK(step_calls==2 && last_step.wMilliseconds==923);
+    service_state=SERVICE_RUNNING;
+    CHECK(!fastStepAdjustWin32(200000000LL) && step_calls==2);
+    service_state=SERVICE_STOPPED;query_ok=FALSE;
+    CHECK(!fastStepAdjustWin32(200000000LL) && step_calls==2);
+    query_ok=TRUE;
+    CHECK(!fastStepAdjustWin32(1000000000LL) && step_calls==2);
+    CHECK(!fastStepAdjustWin32(-1000000000LL) && step_calls==2);
+    step_ok=FALSE;
+    CHECK(!fastStepAdjustWin32(-200000000LL) && step_calls==3);
+    puts("PASS: signed initial clock step, millisecond conversion, W32Time exclusion, bounds and API failure (mocked APIs)");
+#endif
     if (failures) { fprintf(stderr, "%d assertion(s) failed\n", failures); return 1; }
     puts("PASS: absolute Win32 adjustment, signed rounding, saturation, nominal increment, API failures and orderly release (mocked APIs)");
     return 0;

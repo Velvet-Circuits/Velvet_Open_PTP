@@ -50,6 +50,11 @@ static void testUpdateOffset(TimeInternal *o, TimeInternal *r,
 static void testUpdateClock(RunTimeOpts *opts, PtpClock *clock)
 { (void)opts; (void)clock; ++updates; }
 
+static unsigned fastCalls;
+static int64_t fastOffset;
+static Boolean fastOk;
+static Boolean testFastStep(int64_t offset) { ++fastCalls;fastOffset=offset;return fastOk; }
+#define fastStepAdjustWin32 testFastStep
 #define GetTickCount64 testTick
 #define getTime testGetTime
 #define netSendEvent testSendEvent
@@ -59,6 +64,7 @@ static void testUpdateClock(RunTimeOpts *opts, PtpClock *clock)
 #define updateOffset testUpdateOffset
 #define updateClock testUpdateClock
 #include "protocol.c"
+#undef fastStepAdjustWin32
 #undef GetTickCount64
 #undef getTime
 #undef netSendEvent
@@ -80,6 +86,7 @@ static void session(void)
     test_clock.domainNumber = 10;
     test_clock.announceReceiptTimeout = 3;
     fakeTick = 100;
+    memset(&fastStep,0,sizeof(fastStep));fastCalls=0;fastOffset=0;fastOk=TRUE;
     updates = 0;
     sends = 0;
     fakeEventLength = fakeGeneralLength = 0;
@@ -352,6 +359,65 @@ static int utcRegression(void)
     return utcExchange(37) && utcExchange(38) && utcExchange(0) && utcExchange(-5);
 }
 
+/* Replay real completed Sync/Follow_Up and matched Delay_Resp observations.
+ * The clock API is substituted, so this never changes the test host. */
+static void fastFixtureSync(unsigned seq, int64_t offset)
+{
+    const int epoch=1798810000;
+    int64_t origin;
+    fakeTick=1000ULL*seq;
+    fakeUtc.seconds=epoch+(int)seq;
+    fakeUtc.nanoseconds=100000000;
+    origin=(int64_t)(fakeUtc.seconds+37)*1000000000LL+fakeUtc.nanoseconds-offset-100000LL;
+    dispatchFixture(0,(uint16_t)seq,0,0,1);
+    dispatchFixture(FOLLOW_UP,(uint16_t)seq,(unsigned)(origin/1000000000LL),(unsigned)(origin%1000000000LL),0);
+}
+static void fastFixtureDelay(int64_t offset)
+{
+    int64_t receipt;
+    uint16_t seq=test_clock.sentDelayReqSequenceId;
+    fakeTick+=500;
+    fakeUtc.nanoseconds=600000000;
+    receipt=(int64_t)(fakeUtc.seconds+37)*1000000000LL+fakeUtc.nanoseconds-offset+100000LL;
+    issueDelayReq(&rtOpts,&test_clock);
+    fakeTick++;
+    dispatchFixture(DELAY_RESP,seq,(unsigned)(receipt/1000000000LL),(unsigned)(receipt%1000000000LL),0);
+}
+static void fastFixtureStart(unsigned threshold,Boolean active)
+{
+    session();
+    rtOpts.noAdjust=!active;rtOpts.noResetClock=TRUE;
+    test_clock.currentUtcOffset=37;test_clock.versionNumber=2;
+    test_clock.portIdentity.clockIdentity[0]=5;test_clock.portIdentity.portNumber=7;
+    fastStepArm(&rtOpts,threshold,fakeTick);
+}
+static int fastStepReplay(int64_t offset,Boolean apiOk)
+{
+    unsigned i;
+    fastFixtureStart(100,TRUE);fastOk=apiOk;
+    for(i=1;i<=7;i++){fastFixtureSync(i,offset);if(i<=2)fastFixtureDelay(offset);}
+    CHECK(fastCalls==1 && fastOffset==offset && !fastStep.armed);
+    if(apiOk) CHECK(test_clock.meanPathDelay.nanoseconds==0 && !e2eLastValid && !e2ePair.active);
+    for(i=8;i<=14;i++){fastFixtureSync(i,offset);if(i<10)fastFixtureDelay(offset);}
+    CHECK(fastCalls==1);
+    return 1;
+}
+static int fastStepRegression(void)
+{
+    unsigned i;
+    CHECK(fastStepReplay(200000000LL,TRUE));
+    CHECK(fastStepReplay(-379300000LL,TRUE));
+    CHECK(fastStepReplay(200000000LL,FALSE));
+    fastFixtureStart(100,FALSE);CHECK(!fastStep.armed);
+    fastFixtureStart(100,TRUE);
+    for(i=1;i<=7;i++){fastFixtureSync(i,20000000LL);if(i<=2)fastFixtureDelay(20000000LL);}
+    CHECK(!fastCalls && !fastStep.armed);
+    fastFixtureStart(100,TRUE);fastStepTick(fakeTick+60000ULL);CHECK(!fastStep.armed);
+    fastFixtureStart(100,TRUE);fastFixtureSync(1,200000000LL);fastStepTick(5000);CHECK(!fastStep.armed);
+    fastFixtureStart(100,TRUE);fastFixtureSync(1,200000000LL);test_clock.currentUtcOffset++;
+    fastFixtureSync(2,200000000LL);CHECK(!fastStep.armed);
+    return 1;
+}
 int main(void)
 {
     unsigned i, passed=0;
@@ -366,7 +432,8 @@ int main(void)
         {"clock step invalidation", stepInvalidates},
         {"state transition reset", stateReset},
         {"foreign parent rejection", foreignParent},
-        {"UTC/PTP E2E handler replay (37, 38, 0, -5 s; epoch change)", utcRegression}
+        {"UTC/PTP E2E handler replay (37, 38, 0, -5 s; epoch change)", utcRegression},
+        {"guarded one-shot initial step (both signs, failure, monitor, threshold, timeout, time scale)", fastStepRegression}
     };
     for(i=0;i<sizeof(tests)/sizeof(tests[0]);i++) {
         int ok = tests[i].test(); passed += ok;

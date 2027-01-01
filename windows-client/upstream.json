@@ -2,7 +2,7 @@
   "repository": "https://github.com/GridProtectionAlliance/PTPSync.git",
   "commit": "6b5b58dcaf363da5ac5a27731696905c38e4be6d",
   "tag": "v1.1.2",
-  "patch_sha256": "f803dda737fced3c8fe982e18b221860bfa34c087087d9f953e71e4ed92dc5dc",
+  "patch_sha256": "07bfbbfcc9b254ff474c054a81ba8fc2e6617be0ddcbe523e996e742f8f12523",
   "files": [
     {
       "path": ".gitattributes",

@@ -29,6 +29,7 @@ export function checkPreflight(config, inventory, acknowledgements={}) {
   if(inventory.ptpd.length) throw Error('Another ptpd instance is running; stop it normally first');
   if(c.adjustClock && (!inventory.elevated || inventory.w32time!=='Stopped')) throw Error('Clock adjustment requires elevation and Windows Time stopped explicitly');
   if(c.adjustClock && acknowledgements.clock!==true) throw Error('Explicit clock adjustment confirmation required');
+  if(c.fastInitialSync&&acknowledgements.fastStep!==true) throw Error('Explicit fast initial clock step confirmation required');
   if(inventory.listeners.length && !c.allowSharedPorts) throw Error('UDP ports 319/320 are occupied; no action taken');
   if(c.allowSharedPorts && acknowledgements.shared!==true) throw Error('Explicit shared-port confirmation required');
   return c;
@@ -77,7 +78,7 @@ export class Manager {
   }
   launchWindows(c,log) {
     const args=['-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',path.join(this.webDir,'Run-Engine.ps1'),'-Engine',this.engine,'-InterfaceGuid',c.interfaceGuid,'-Domain',String(c.domain),'-Log',log];
-    if(c.adjustClock)args.push('-AdjustClock');if(c.legacyTimestamp)args.push('-LegacyTimestamp');if(c.allowSharedPorts)args.push('-AllowSharedPorts');
+    if(c.adjustClock)args.push('-AdjustClock');if(c.fastInitialSync)args.push('-FastInitialThresholdMs',String(c.fastInitialThresholdMs));if(c.legacyTimestamp)args.push('-LegacyTimestamp');if(c.allowSharedPorts)args.push('-AllowSharedPorts');
     return spawn('powershell.exe',args,{windowsHide:true,stdio:['pipe','pipe','pipe']});
   }
   async start(acknowledgements={}) {
@@ -239,6 +240,6 @@ export class Manager {
   snapshot() {
     const policy=this.policy.snapshot();
     const overall=this.policyStartPending&&!policy.active?'starting':policy.active?(policy.phase==='fault'?'uncertain':policy.phase==='stopping'?'stopping':policy.phase==='starting'||policy.phase==='handover'?'starting':'running'):this.state;
-    return {version:'0.1.7-preview',policy,nativeState:this.state,historyArchive:this.archive.status(),config:this.config,runConfig:this.runConfig,state:overall,message:policy.active?policy.message:this.message,pid:this.pid,exitCode:this.exitCode,lastError:this.lastError,log:this.log?path.basename(this.log):null,uptimeMs:policy.active?policy.uptimeMs:this.startedAt===null?null:Math.round((this.state==='stopped'||this.state==='uncertain'?this.endedAt:this.clock())-this.startedAt),inventory:this.inventory,telemetry:this.telemetry.snapshot({running:this.state==='running'||this.state==='stopping',adjustClock:this.runConfig?.adjustClock===true})};
+    return {version:'0.1.10-preview',policy,nativeState:this.state,historyArchive:this.archive.status(),config:this.config,runConfig:this.runConfig,state:overall,message:policy.active?policy.message:this.message,pid:this.pid,exitCode:this.exitCode,lastError:this.lastError,log:this.log?path.basename(this.log):null,uptimeMs:policy.active?policy.uptimeMs:this.startedAt===null?null:Math.round((this.state==='stopped'||this.state==='uncertain'?this.endedAt:this.clock())-this.startedAt),inventory:this.inventory,telemetry:this.telemetry.snapshot({running:this.state==='running'||this.state==='stopping',adjustClock:this.runConfig?.adjustClock===true})};
   }
 }

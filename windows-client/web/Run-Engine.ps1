@@ -6,7 +6,8 @@ param(
     [Parameter(Mandatory=$true)][string]$Log,
     [switch]$AdjustClock,
     [switch]$LegacyTimestamp,
-    [switch]$AllowSharedPorts
+    [switch]$AllowSharedPorts,
+    [ValidateRange(0,500)][int]$FastInitialThresholdMs=0
 )
 $ErrorActionPreference='Stop'
 try {
@@ -23,6 +24,10 @@ try {
     }
     if (-not $AllowSharedPorts -and @(Get-NetUDPEndpoint | Where-Object { $_.LocalPort -in 319,320 }).Count) { throw 'UDP 319/320 are occupied; no process was stopped.' }
     if ($LegacyTimestamp) { $env:PTPD_LEGACY_TIMESTAMP='1' } else { Remove-Item Env:PTPD_LEGACY_TIMESTAMP -ErrorAction SilentlyContinue }
+    if ($FastInitialThresholdMs -ne 0) {
+        if (-not $AdjustClock -or $FastInitialThresholdMs -lt 50) { throw 'Fast initial sync requires active PTP and a threshold from 50 to 500 ms.' }
+        $env:PTPD_FAST_INITIAL_STEP_MS = $FastInitialThresholdMs.ToString([Globalization.CultureInfo]::InvariantCulture)
+    } else { Remove-Item Env:PTPD_FAST_INITIAL_STEP_MS -ErrorAction SilentlyContinue }
     $arguments = "-b $guid -g -h -i $Domain -x -D"
     if (-not $AdjustClock) { $arguments += ' -t' }
     Add-Type -Path (Join-Path $PSScriptRoot 'EngineSupervisor.cs')
