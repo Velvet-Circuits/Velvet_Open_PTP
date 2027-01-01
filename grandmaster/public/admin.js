@@ -1,15 +1,27 @@
+import { grandmasterState, serviceControls } from './service-model.js';
 const $=id=>document.getElementById(id);
 const labels={priority1:'Priority 1',priority2:'Priority 2',logAnnounceInterval:'Announce log interval',logSyncInterval:'Sync log interval',logMinDelayReqInterval:'Minimum delay request log interval'};
 const profileLabels={domain:'PTP domain',interface:'Network interface',transport:'Transport',delayMechanism:'Delay mechanism',utcOffset:'TAI − UTC offset (s)'};
-let token='',config=null,pending=null,busy=false;
+let token='',config=null,pending=null,busy=false,latest=null,serviceAction=null,waitingForSample=null,expectedState=null;
 const say=(text,tone='')=>{$('admin-message').textContent=text;$('admin-message').className=`form-note ${tone}`;};
+const sayService=(text,tone='')=>{const message=$('gm-service-message');message.textContent=text;message.className=`form-note ${tone}`;message.hidden=!text;};
 const setState=(text,tone='')=>{$('admin-state').textContent=text;$('admin-state').className=`pill ${tone}`;};
 const el=(tag,text,cls)=>{const n=document.createElement(tag);if(text!==undefined)n.textContent=text;if(cls)n.className=cls;return n;};
 async function api(action,body){
   const res=await fetch(`/api/admin/${action}`,{method:body===undefined?'GET':'POST',headers:{Authorization:`Bearer ${token}`,...(body===undefined?{}:{'Content-Type':'application/json'})},...(body===undefined?{}:{body:JSON.stringify(body)}),cache:'no-store',signal:AbortSignal.timeout(605000)});
   const data=await res.json(); if(!res.ok)throw Error(data.error||`Request failed (${res.status})`);return data;
 }
-function setBusy(next){busy=next;for(const button of $('admin-panel').querySelectorAll('button'))button.disabled=next;if(!next){$('admin-apply').disabled=!pending;$('admin-rollback').disabled=!config?.rollbackAvailable;$('ntp-add').disabled=!config?.ntpAvailable||$('ntp-editor').children.length>=8;}}
+function renderServiceControl(){
+  const unit=latest?.unit||config?.unit, authorized=!!(token&&config&&(!latest?.unit||latest.unit===config.unit));
+  const state=grandmasterState(latest?.snapshot,unit,latest?.stale);
+  const label=serviceAction?({start:'STARTING',stop:'STOPPING',restart:'RESTARTING'})[serviceAction]:waitingForSample!==null?'CHECKING STATUS':state.toUpperCase();
+  const badge=$('gm-service-state');badge.textContent=label;badge.className=`pill ${!serviceAction&&waitingForSample===null?(state==='running'?'good':state==='failed'?'bad':state==='stopped'?'':'warn'):'warn'}`;
+  $('admin-service-name').textContent=unit||'Waiting for service status.';
+  $('gm-service-access').hidden=authorized;
+  const allowed=serviceControls(state,authorized,busy||waitingForSample!==null);
+  for(const button of document.querySelectorAll('[data-service]'))button.disabled=!allowed[button.dataset.service];
+}
+function setBusy(next){busy=next;for(const button of $('admin-panel').querySelectorAll('button'))button.disabled=next;if(!next){$('admin-apply').disabled=!pending;$('admin-rollback').disabled=!config?.rollbackAvailable;$('ntp-add').disabled=!config?.ntpAvailable||$('ntp-editor').children.length>=8;}renderServiceControl();}
 function invalidate(){pending=null;$('admin-apply').disabled=true;$('preview-output').replaceChildren(el('p','Review changes before applying.'));}
 function profileFields(pairs){$('admin-profile').replaceChildren(...pairs.flatMap(([label,value])=>[el('dt',label),el('dd',value||'—')]));}
 function renderProfile(next){
@@ -38,7 +50,7 @@ function renderConfig(next){
   renderProfile(next);
   $('ptp-editor').replaceChildren(...Object.entries(labels).map(([key,title])=>{const label=el('label',title);const input=el('input');input.type='number';input.step='1';input.min=String(next.limits[key].min);input.max=String(next.limits[key].max);input.value=next.ptp[key]??'';input.dataset.key=key;input.disabled=!next.editable[key];input.addEventListener('input',invalidate);label.append(input);if(input.disabled)label.append(el('small','Not editable in this configuration.','muted'));return label;}));
   $('ntp-editor').replaceChildren(...next.ntp.map(sourceRow));$('ntp-add').disabled=!next.ntpAvailable||next.ntp.length>=8;$('ntp-manage-note').textContent=next.ntpAvailable?'At most one of these managed sources can be preferred.':next.ntpReason;
-  $('admin-service-name').textContent=next.unit;$('admin-rollback').disabled=!next.rollbackAvailable;
+  $('admin-rollback').disabled=!next.rollbackAvailable;renderServiceControl();
   $('admin-rollback').title=next.backupAt?`Previous backup: ${next.backupAt}`:'';invalidate();
 }
 function gather(){
@@ -46,7 +58,7 @@ function gather(){
   const body={revision:config.revision,ptp};if(config.engineMode==='managed'){body.profile={};for(const input of $('profile-editor').querySelectorAll('[data-profile]')){if(!input.checkValidity()||input.value==='')throw Error('Check the managed PTP profile values.');body.profile[input.dataset.profile]=input.type==='number'?Number(input.value):input.value;}}if(config.ntpAvailable)body.ntp=[...$('ntp-editor').children].map(row=>({host:row.querySelector('.source-host').value.trim(),prefer:row.querySelector('.source-prefer').checked}));return body;
 }
 async function reload(){renderConfig(await api('config'));}
-async function operation(fn){if(busy)return;setBusy(true);try{await fn();}catch(e){say(e.message,'bad');}finally{setBusy(false);}}
+async function operation(fn,report=say){if(busy)return;setBusy(true);try{await fn();}catch(e){report(e.message,'bad');}finally{setBusy(false);}}
 async function setup(){
   try{const res=await fetch('/api/admin/info',{cache:'no-store'});const info=await res.json();
     if(!info.enabled){$('admin-hint').textContent='Read-only monitoring is active. Enable configuration on the server with deploy/enable-management.sh.';return;}
@@ -56,7 +68,7 @@ async function setup(){
 }
 $('admin-login').addEventListener('submit',async e=>{e.preventDefault();if(busy)return;token=$('admin-token').value.trim();$('admin-token').value='';if(!/^[a-f0-9]{64}$/.test(token)){token='';say('Enter a valid 64-character token.','bad');return;}
   await operation(async()=>{try{await reload();say('Administrator session unlocked.','good');}catch(e){token='';throw e;}});});
-$('admin-lock').addEventListener('click',()=>{token='';config=null;pending=null;$('admin-panel').hidden=true;$('admin-login').hidden=false;setState('LOCKED');say('Administrator session locked.');$('admin-token').focus();});
+$('admin-lock').addEventListener('click',()=>{token='';config=null;pending=null;$('admin-panel').hidden=true;$('admin-login').hidden=false;setState('LOCKED');say('Administrator session locked.');sayService('');renderServiceControl();$('admin-token').focus();});
 $('admin-reload').addEventListener('click',()=>operation(async()=>{await reload();say('Configuration reloaded.','good');}));
 $('ntp-add').addEventListener('click',()=>{if($('ntp-editor').children.length<8){const row=sourceRow();$('ntp-editor').append(row);row.querySelector('input').focus();invalidate();$('ntp-add').disabled=$('ntp-editor').children.length>=8;}});
 $('admin-preview').addEventListener('click',()=>operation(async()=>{
@@ -69,19 +81,46 @@ $('admin-preview').addEventListener('click',()=>operation(async()=>{
 }));
 $('admin-apply').addEventListener('click',()=>{if(!pending||busy||!window.confirm('Apply the reviewed changes? PTP changes may interrupt distribution.'))return;const body={...pending,confirm:true};operation(async()=>{say('Applying changes and checking services…');const result=await api('apply',body);await reload();say(result.message,'good');});});
 $('admin-rollback').addEventListener('click',()=>{if(!config?.rollbackAvailable||busy||!window.confirm('Restore the prior configuration? PTP changes may require a restart.'))return;operation(async()=>{say('Restoring previous configuration…');const result=await api('rollback',{revision:config.revision,confirm:true});await reload();say(result.message,'good');});});
-for(const button of document.querySelectorAll('[data-service]'))button.addEventListener('click',()=>{const action=button.dataset.service;if(busy||!window.confirm(`${action[0].toUpperCase()+action.slice(1)} the Grandmaster service? This can interrupt PTP distribution.`))return;operation(async()=>{say(`Sending ${action} command…`);const result=await api('service',{action,confirm:true});say(result.message,'good');});});
+for(const button of document.querySelectorAll('[data-service]'))button.addEventListener('click',()=>{
+  const action=button.dataset.service;
+  if(button.disabled||busy||!token||!config)return;
+  const confirmation=action==='start'?'Start the Grandmaster and begin PTP distribution?':`${action==='stop'?'Stop':'Restart'} the Grandmaster? PTP distribution will be interrupted; Chrony and the dashboard stay running.`;
+  if(!window.confirm(confirmation))return;
+  serviceAction=action;
+  operation(async()=>{
+    sayService(action==='start'?'Starting the Grandmaster. Waiting for the engine readiness checks.':`Sending ${action} command.`);
+    try {
+      const result=await api('service',{action,confirm:true});
+      waitingForSample=latest?.snapshot?.timestamp||'';
+      expectedState=action==='stop'?'stopped':'running';
+      sayService(`${result.message} Waiting for the next monitoring sample.`,'good');
+      window.dispatchEvent(new Event('velvet:refresh'));
+    } finally { serviceAction=null; }
+  },sayService);
+});
 
-let latest=null,limits={ntp:100,phc:1000};
+let limits={ntp:100,phc:1000};
 try{const saved=JSON.parse(localStorage.getItem('velvet-alert-limits')||'null');if(saved&&Number.isFinite(saved.ntp)&&saved.ntp>=1&&saved.ntp<=1000000&&Number.isFinite(saved.phc)&&saved.phc>=1&&saved.phc<=1000000000)limits=saved;}catch{}
 $('ntp-limit').value=limits.ntp;$('phc-limit').value=limits.phc;
 function renderAlerts(){
   if(!latest)return;const {snapshot:s,stale}=latest;const issues=[];
   if(stale||!s)issues.push(['Monitoring data is stale or unavailable.','bad']);
-  else{if(!s.ptp?.available||s.ptp.state!=='MASTER')issues.push(['Grandmaster port is not reporting MASTER.','warn']);if(!s.ntp?.available||!s.ntp.synchronized)issues.push(['NTP reference is unavailable or unsynchronized.','warn']);
+  else{const stopped=grandmasterState(s,latest?.unit)==='stopped';if(stopped)issues.push(['Grandmaster service is stopped. PTP is not being distributed.','warn']);else if(!s.ptp?.available||s.ptp.state!=='MASTER')issues.push(['Grandmaster port is not reporting MASTER.','warn']);if(!s.ntp?.available||!s.ntp.synchronized)issues.push(['NTP reference is unavailable or unsynchronized.','warn']);
     if(Number.isFinite(s.ntp?.lastOffsetSec)&&Math.abs(s.ntp.lastOffsetSec*1e6)>limits.ntp)issues.push([`NTP last offset ${Math.abs(s.ntp.lastOffsetSec*1e6).toFixed(1)} µs exceeds ${limits.ntp} µs.`,'warn']);
-    const phc=s.phc?.kind==='summary'?s.phc.rmsNs:Math.abs(s.phc?.offsetNs);if(!Number.isFinite(phc))issues.push(['PHC measurement unavailable.','warn']);else if(phc>limits.phc)issues.push([`PHC offset ${Math.round(phc)} ns exceeds ${limits.phc} ns.`,'warn']);}
-  const summary=$('alert-summary');summary.textContent=issues.length?`${issues.length} ACTIVE`:'NO ACTIVE ALERTS';summary.className=`pill ${issues.length?'warn':'good'}`;$('alert-list').replaceChildren(...(issues.length?issues.map(([text,tone])=>el('p',text,tone)):[el('p','Current measurements are within the configured thresholds.','good')]));
+    if(!stopped){const phc=s.phc?.kind==='summary'?s.phc.rmsNs:Math.abs(s.phc?.offsetNs);if(!Number.isFinite(phc))issues.push(['PHC measurement unavailable.','warn']);else if(phc>limits.phc)issues.push([`PHC offset ${Math.round(phc)} ns exceeds ${limits.phc} ns.`,'warn']);}}
+  const stopped=!latest.stale&&grandmasterState(latest.snapshot,latest.unit)==='stopped';
+  const summary=$('alert-summary');summary.textContent=issues.length?`${issues.length} ACTIVE`:stopped?'PTP STOPPED':'NO ACTIVE ALERTS';summary.className=`pill ${issues.length?'warn':stopped?'':'good'}`;$('alert-list').replaceChildren(...(stopped?[el('p','PTP and PHC alerts are paused while the Grandmaster is stopped. NTP remains monitored.','muted')]:[]),...(issues.length?issues.map(([text,tone])=>el('p',text,tone)):stopped?[]:[el('p','Current measurements are within the configured thresholds.','good')]));
 }
-window.addEventListener('velvet:status',e=>{latest=e.detail;renderAlerts();});
+window.addEventListener('velvet:status',e=>{
+  latest=e.detail;
+  if(waitingForSample!==null){
+    if(latest.stale){waitingForSample=null;expectedState=null;sayService('Command completed, but monitoring status is unavailable. Check the service status.','warn');}
+    else if(latest.snapshot?.timestamp&&latest.snapshot.timestamp!==waitingForSample){
+      waitingForSample=null;const observed=grandmasterState(latest.snapshot,latest.unit);
+      sayService(`Latest systemd state: ${observed.toUpperCase()}.`,observed===expectedState?'good':'warn');expectedState=null;
+    }
+  }
+  renderServiceControl();renderAlerts();
+});
 $('alert-save').addEventListener('click',()=>{const n=$('ntp-limit'),p=$('phc-limit');if(!n.checkValidity()||!p.checkValidity()||!n.value||!p.value)return;limits={ntp:Number(n.value),phc:Number(p.value)};try{localStorage.setItem('velvet-alert-limits',JSON.stringify(limits));}catch{}renderAlerts();});
-setup();
+renderServiceControl();setup();

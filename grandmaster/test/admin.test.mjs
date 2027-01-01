@@ -34,6 +34,14 @@ test('failed restart restores prior PTP configuration; no NTP edit is performed'
 test('invalid service names and actions are rejected and no arbitrary command is executed',async()=>{
   const f=fixture();await assert.rejects(f.manager.service({action:'restart',unit:'ssh.service',confirm:true}));await assert.rejects(f.manager.service({action:'enable',confirm:true}));assert.equal(f.commands.length,0);await f.manager.service({action:'restart',confirm:true});assert.deepEqual(f.commands[0],['/usr/bin/systemctl',['restart','ptp-grandmaster.service']]);
 });
+test('start and stop both require explicit confirmation and affect only the selected clock unit',async()=>{
+  const f=fixture();
+  for(const action of ['start','stop'])await assert.rejects(f.manager.service({action,confirm:false}));
+  assert.equal(f.commands.length,0);
+  for(const action of ['stop','start'])assert.equal((await f.manager.service({action,confirm:true})).ok,true);
+  assert.deepEqual(f.commands,[['/usr/bin/systemctl',['stop','ptp-grandmaster.service']],['/usr/bin/systemctl',['start','ptp-grandmaster.service']]]);
+  assert.equal(f.writes.length,0);
+});
 test('network scan limits interface names and identifies hardware capabilities',async()=>{
   const result=await discoverInterfaces(async()=>({ok:true,stdout:'hardware-transmit\nhardware-receive\nhardware-raw-clock\nPTP Hardware Clock: 2'}),{readdir:async()=>['lo','eth1','bad/name'],readFile:async()=> 'up\n'});assert.deepEqual(result,[{name:'eth1',link:'up',available:true,phcDevice:'/dev/ptp2',hardwareTimestamping:true}]);
 });
@@ -47,4 +55,16 @@ test('dashboard management is opt-in, authenticated, same-origin and does not ch
   assert.equal((await fetch(url+'/api/admin/config')).status,401);assert.equal((await fetch(url+'/api/admin/config',{headers:{...auth,Origin:'https://other.invalid'}})).status,403);assert.equal((await fetch(url+'/api/admin/exec',{method:'POST',headers:auth})).status,404);assert.equal(calls,0);assert.equal((await fetch(url+'/api/admin/config',{headers:auth})).status,200);assert.equal(calls,1);assert.equal((await fetch(url+'/api/status',{method:'POST'})).status,405);
   assert.match(await (await fetch(url+'/')).text(),/id="admin-panel"/);assert.equal((await fetch(url+'/admin.js')).status,200);assert.equal((await fetch(url+'/admin-manager.mjs')).status,404);
   const readonly=createMonitorServer({adminEnabled:false,collectFn:async()=>({timestamp:new Date().toISOString()}),intervalMs:60000});const other=await listen(readonly,t);assert.equal((await fetch(other+'/api/admin/config',{headers:auth})).status,403);
+});
+test('overview exposes state and disabled controls, but service mutations require authenticated local requests',async t=>{
+  const unit='velvet-ptp-grandmaster.service',calls=[];
+  const server=createMonitorServer({settings:{service:unit},adminEnabled:true,adminProxy:async(method,path,authorization,body)=>{calls.push({method,path,authorization,body});return{code:200,data:{ok:true}};},collectFn:async()=>({timestamp:new Date().toISOString(),services:[{id:unit,active:'inactive'}]}),intervalMs:60000});
+  const url=await listen(server,t);
+  const html=await(await fetch(url+'/')).text();assert.ok(html.indexOf('data-service="start"')<html.indexOf('id="configuration"'));assert.match(html,/data-service="start" disabled/);assert.match(html,/data-service="stop" disabled/);
+  const status=await(await fetch(url+'/api/status')).json();assert.equal(status.grandmasterUnit,unit);assert.equal(status.snapshot.services[0].active,'inactive');assert.equal((await fetch(url+'/service-model.js')).status,200);
+  const body=JSON.stringify({action:'stop',confirm:true});
+  const request=headers=>fetch(url+'/api/admin/service',{method:'POST',headers:{'Content-Type':'application/json',...headers},body});
+  assert.equal((await request({})).status,401);assert.equal((await request({...auth,Origin:'https://other.invalid'})).status,403);assert.equal(calls.length,0);
+  assert.equal((await request(auth)).status,200);
+  assert.deepEqual(calls,[{method:'POST',path:'/service',authorization:auth.Authorization,body:{action:'stop',confirm:true}}]);
 });

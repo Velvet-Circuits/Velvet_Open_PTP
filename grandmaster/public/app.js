@@ -1,10 +1,11 @@
 import { rollingWindow, windowedPoints, axisScale, axisLabel } from './chart-model.js';
+import { grandmasterState } from './service-model.js';
 const $ = id => document.getElementById(id);
 const dash = '—';
 const present = value => value === null || value === undefined || value === '' ? dash : String(value);
 const number = (value, decimals = 2, suffix = '') => typeof value === 'number' && Number.isFinite(value) ? `${value.toFixed(decimals)}${suffix}` : dash;
 const yesNo = (value, known = true) => known ? (value ? 'Yes' : 'No') : dash;
-let lastSnapshot = null, history = [], phcHistory = [], busy = false;
+let lastSnapshot = null, lastUnit = null, history = [], phcHistory = [], busy = false;
 let historyMinutes = 10, pollIntervalMs = 10000;
 try { if (localStorage.getItem('velvet-chart-minutes') === '20') historyMinutes = 20; } catch {}
 $('chart-window').value = String(historyMinutes);
@@ -26,13 +27,17 @@ function list(id, rows, diagnostic = false) {
   }));
 }
 function render(snapshot, meta) {
-  lastSnapshot = snapshot; $('download').disabled = false;
+  lastSnapshot = snapshot; lastUnit = meta.grandmasterUnit; $('download').disabled = false;
   const p = snapshot.ptp || {}, ntp = snapshot.ntp || {}, hw = snapshot.hardware || {}, phc = snapshot.phc, g = snapshot.config?.global || {}, stamp = Date.parse(snapshot.timestamp);
   const old = !Number.isFinite(stamp) || Date.now() - stamp > Math.max(45000, (meta.intervalMs || 10000) + 20000) || !!meta.lastFailure;
   $('sample-status').textContent = `Last sample ${Number.isFinite(stamp) ? new Date(stamp).toLocaleString() : 'unknown'}${old ? ' · stale or monitor error' : ''}`;
   const master = p.available && p.state === 'MASTER';
-  value('overall', old ? 'STALE' : master && ntp.synchronized ? 'RUNNING' : 'CHECK STATUS', old || !master || !ntp.synchronized ? 'warn' : 'good');
-  value('metric-state', p.available ? p.state : 'Unavailable', master && !old ? 'good' : 'warn');
+  const service = grandmasterState(snapshot, lastUnit, old);
+  const stopped = service === 'stopped';
+  const transition = ['starting','stopping','failed'].includes(service);
+  value('overall', old ? 'STALE' : stopped || transition ? service.toUpperCase() : master && ntp.synchronized ? 'RUNNING' : 'CHECK STATUS',
+    old ? 'warn' : stopped ? '' : service === 'failed' ? 'bad' : transition || !master || !ntp.synchronized ? 'warn' : 'good');
+  value('metric-state', stopped ? 'Stopped' : p.available ? p.state : 'Unavailable', stopped ? '' : master && !old ? 'good' : 'warn');
   value('metric-domain', `Domain ${present(p.domain)}${p.domainSource === 'configured' ? ' (configured)' : ''}`);
   value('metric-ntp', !ntp.available ? 'Unavailable' : ntp.synchronized ? 'Synchronized' : 'Unsynchronized', ntp.synchronized && !old ? 'good' : 'warn');
   value('metric-stratum', `Stratum ${present(ntp.stratum)}${ntp.selected ? ' · ' + ntp.selected : ''}`);
@@ -56,7 +61,7 @@ function render(snapshot, meta) {
   fields('hardware-fields', [['Network interface', hw.interface], ['Link state', hw.link], ['PHC device', hw.phcDevice], ['Timestamp provider index', hw.providerIndex], ['Timestamp provider qualifier', hw.providerQualifier], ['Timestamp source', hw.providerSource], ['Hardware TX capability', yesNo(hw.txHardware, hw.available)], ['Hardware RX capability', yesNo(hw.rxHardware, hw.available)], ['Raw hardware clock capability', yesNo(hw.rawHardware, hw.available)]]);
   fields('phc-fields', [['Clock', phc?.clock], ['Measurement mode', phc ? summary ? 'Summary' : 'Individual sample' : dash], ['RMS offset', number(phc?.rmsNs, 0, ' ns')], ['Max absolute offset', number(phc?.maxNs, 0, ' ns')], ['Signed offset', number(phc?.offsetNs, 0, ' ns')], ['Frequency correction', number(phc?.freqPpb, 0, ' ppb')], ['Frequency standard deviation', number(phc?.freqStdPpb, 0, ' ppb')], ['Clock reading delay', number(phc?.delayNs, 0, ' ns')], ['Delay standard deviation', number(phc?.delayStdNs, 0, ' ns')], ['Sample time', phc?.sampledAt ? new Date(phc.sampledAt).toLocaleString() : dash]]);
   list('diagnostics-list', (snapshot.diagnostics || []).map(x => ({ name: x.name, state: x.status, message: x.message })), true);
-  window.dispatchEvent(new CustomEvent('velvet:status',{detail:{snapshot,stale:old}}));
+  window.dispatchEvent(new CustomEvent('velvet:status',{detail:{snapshot,unit:lastUnit,stale:old}}));
 }
 
 function chart(id, field, color, baseUnit, timeWindow, secondary = null, nonnegative = false, phcRows = null) {
@@ -92,14 +97,15 @@ async function refresh() {
     const [statusResponse, historyResponse] = await Promise.all([fetch('/api/status', { cache: 'no-store', signal: AbortSignal.timeout(6000) }), fetch('/api/history', { cache: 'no-store', signal: AbortSignal.timeout(6000) })]);
     const meta = await statusResponse.json(), samples = await historyResponse.json();
     pollIntervalMs = Number.isFinite(meta.intervalMs) ? meta.intervalMs : 10000;
-    if (meta.snapshot) render(meta.snapshot, meta); else { value('overall', 'WAITING', 'warn'); value('sample-status', meta.lastFailure || 'Waiting for first sample…'); }
+    if (meta.snapshot) render(meta.snapshot, meta); else { lastUnit=meta.grandmasterUnit; value('overall', 'WAITING', 'warn'); value('sample-status', meta.lastFailure || 'Waiting for first sample.'); window.dispatchEvent(new CustomEvent('velvet:status',{detail:{snapshot:null,unit:lastUnit,stale:true}})); }
     history = Array.isArray(samples.points) ? samples.points : [];
     phcHistory = Array.isArray(samples.phcPoints) ? samples.phcPoints : history.filter(p => p.phcSampledAt).map(p => ({ ...p, timestamp: p.phcSampledAt })); charts();
-  } catch { value('overall', 'DISCONNECTED', 'bad'); value('sample-status', 'The dashboard could not reach the monitoring service. Displayed values may be stale.'); window.dispatchEvent(new CustomEvent('velvet:status',{detail:{snapshot:lastSnapshot,stale:true}})); }
+  } catch { value('overall', 'DISCONNECTED', 'bad'); value('sample-status', 'The dashboard could not reach the monitoring service. Displayed values may be stale.'); window.dispatchEvent(new CustomEvent('velvet:status',{detail:{snapshot:lastSnapshot,unit:lastUnit,stale:true}})); }
   finally { busy = false; }
 }
-$('download').addEventListener('click', () => { if (!lastSnapshot) return; const url = URL.createObjectURL(new Blob([JSON.stringify({ version: '0.3.6', snapshot: lastSnapshot, history, phcHistory }, null, 2)], { type: 'application/json' })); const a = document.createElement('a'); a.href = url; a.download = `velvet-open-ptp-${Date.now()}.json`; a.click(); setTimeout(() => URL.revokeObjectURL(url), 1000); });
+$('download').addEventListener('click', () => { if (!lastSnapshot) return; const url = URL.createObjectURL(new Blob([JSON.stringify({ version: '0.3.7', snapshot: lastSnapshot, history, phcHistory }, null, 2)], { type: 'application/json' })); const a = document.createElement('a'); a.href = url; a.download = `velvet-open-ptp-${Date.now()}.json`; a.click(); setTimeout(() => URL.revokeObjectURL(url), 1000); });
 $('scan-interfaces').addEventListener('click',async()=>{const btn=$('scan-interfaces');btn.disabled=true;value('scan-note','Scanning network interfaces…');try{const res=await fetch('/api/interfaces',{signal:AbortSignal.timeout(15000),cache:'no-store'});const report=await res.json();if(!res.ok)throw Error(report.error);table('interfaces-body',report.interfaces.map(i=>[i.name,i.link,i.phcDevice,i.available?i.hardwareTimestamping?'Supported':'Limited':'Unavailable']),4);value('scan-note','Hardware capabilities only; the active clock interface is not changed.');}catch(e){value('scan-note',e.message||'Scan failed','warn');}finally{btn.disabled=false;}});
 $('chart-window').addEventListener('change', () => { historyMinutes = $('chart-window').value === '20' ? 20 : 10; try { localStorage.setItem('velvet-chart-minutes', String(historyMinutes)); } catch {} charts(); });
 new ResizeObserver(charts).observe($('ntp-chart')); new ResizeObserver(charts).observe($('phc-chart'));
+window.addEventListener('velvet:refresh',refresh);
 refresh(); setInterval(refresh, 5000);
