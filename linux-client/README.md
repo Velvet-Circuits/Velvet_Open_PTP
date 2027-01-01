@@ -1,4 +1,4 @@
-# Velvet Open PTP Linux Client — v0.2.6 managed development preview
+# Velvet Open PTP Linux Client — v0.2.7 managed development preview
 
 MIT-licensed client dashboard and configuration generator for LinuxPTP. Target: Ubuntu 24.04 and 26.04, initially a single-interface ordinary clock. LinuxPTP and ethtool are separate system dependencies; they are not redistributed. The client can work independently of the Grandmaster and Windows component.
 
@@ -130,7 +130,9 @@ Stopping does not restore a previous clock value or time service. Restore the or
 
 This is a development preview. It has parser, API, runtime-selection, telemetry, clock-policy, handover and privileged-profile/control unit tests. Real Ubuntu hardware, APT installation, AppArmor, systemd activation, persistent storage under systemd, NTP acquisition, failover and reboot validation remain required. No automatic migration of existing clock services, Internet-facing management, standards-certified failover/leap handling or Debian package yet. Before using permanent system clock discipline, independently validate lost Sync/Announce, restart, both timestamp modes, UTC properties and absolute accuracy. The specific setting combinations do not assert AES67/SMPTE/gPTP compliance.
 
-## Managed time-source policy (v0.2.6)
+## Managed time-source policy (v0.2.7)
+
+v0.2.7 adds an owner-qualified AppArmor permission for Chrony's ephemeral per-client command sockets inside the private Velvet runtime directory. The daemon and `chronyc` run under the same Chrony account; the distribution profile remains enforced and UDP command access remains disabled.
 
 v0.2.6 fixes Chrony command compatibility (no optional `chronyc -w` switch), allows the clock supervisor to terminate its privilege-dropped Chrony child (`CAP_KILL` in the managed service), and logs control-query failure before attempting to stop the NTP writer. The sequential stop-and-wait handover safeguard is unchanged.
 

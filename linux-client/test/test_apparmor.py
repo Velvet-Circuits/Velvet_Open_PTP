@@ -89,5 +89,27 @@ class AppArmorTests(unittest.TestCase):
             self.assertNotIn('**',override);self.assertEqual(profile.read_text(),original)
             self.assertIn('usr.sbin.chronyd',calls)
 
+    def test_chrony_upgrade_adds_only_owned_client_socket_rule(self):
+        with tempfile.TemporaryDirectory() as d:
+            root=pathlib.Path(d);(root/'local').mkdir()
+            profile=root/'usr.sbin.chronyd'
+            original='/usr/sbin/chronyd flags=(attach_disconnected) {\n  #include <local/usr.sbin.chronyd>\n}\n'
+            profile.write_text(original)
+            override=root/'local'/'usr.sbin.chronyd'
+            old='# existing site policy\n  /run/velvet-ptp-client/chrony/ rw,\n  /run/velvet-ptp-client/chrony/chronyd.pid rw,\n  /run/velvet-ptp-client/chrony/chronyd.sock rw,\n'
+            override.write_text(old)
+            loaded={'/usr/sbin/chronyd (enforce)'}
+            calls=[]
+            m.apply(root,loaded,lambda p:calls.append(p.name))
+            result=override.read_text()
+            rule='  owner /run/velvet-ptp-client/chrony/chronyc.[0-9]*/[A-Za-z0-9]*/sock rw,'
+            self.assertTrue(result.startswith(old))
+            added=[line for line in result[len(old):].splitlines() if line.strip() and not line.startswith('#')]
+            self.assertEqual(added,[rule])
+            self.assertEqual(profile.read_text(),original)
+            self.assertEqual(calls,['usr.sbin.chronyd'])
+            m.apply(root,loaded,lambda _:None)
+            self.assertEqual(override.read_text(),result)
+
 if __name__ == "__main__":
     unittest.main()

@@ -22,6 +22,9 @@ RULES = {
         "  /run/velvet-ptp-client/chrony/ rw,",
         "  /run/velvet-ptp-client/chrony/chronyd.pid rw,",
         "  /run/velvet-ptp-client/chrony/chronyd.sock rw,",
+        # chronyc binds a distinct socket under chronyc.<pid>/<random>/sock.
+        # The daemon and monitored client run under the same Chrony account.
+        "  owner /run/velvet-ptp-client/chrony/chronyc.[0-9]*/[A-Za-z0-9]*/sock rw,",
     ),
 }
 
