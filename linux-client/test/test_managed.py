@@ -77,7 +77,7 @@ class ManagedTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             with patch.object(m,"PROFILE",pathlib.Path(d)/"profile.json"),patch.object(m,"unit_property",return_value="inactive"),patch.object(m,"check_nic"),patch.object(m,"state",return_value={"ok":True}):
                 self.assertEqual(m.action("apply",P),{"ok":True})
-                self.assertEqual(m.read_profile(),P)
+                self.assertEqual(m.read_profile(),{**P,**m.POLICY_DEFAULTS})
     def test_commands_allowlist_and_boot_gate(self):
         with patch.object(m,"command") as command,patch.object(m,"read_profile",return_value=P),patch.object(m,"unit_property",return_value="inactive"):
             for verb in ("daemon-reload","start other.service","enable"):
@@ -89,6 +89,78 @@ class ManagedTests(unittest.TestCase):
     def test_conflict_preflight(self):
         with patch.object(m,"check_nic"),patch.object(m,"conflicts",return_value=["chrony.service"]):
             with self.assertRaisesRegex(ValueError,"chrony"): m.check_start(P)
+
+    def test_policy_migration_and_validation(self):
+        legacy=m.validate(P)
+        self.assertEqual(legacy['clockPolicy'],'ptp-only')
+        auto={**legacy,'clockPolicy':'ptp-preferred','ntpPrimary':'192.168.24.20','ntpSecondary':'ntp.example.net'}
+        self.assertEqual(m.validate(auto),auto)
+        self.assertEqual(m.validate({**auto,'clockPolicy':'ntp-only','interface':''})['interface'],'')
+        for bad in ({**auto,'ntpPrimary':'host\nmakestep 1 -1'}, {**auto,'ntpPrimary':'-x'},
+                    {**auto,'ntpPrimary':'127.0.0.1'}, {**auto,'ntpPrimary':''}, {**auto,'syncSystemClock':False},
+                    {**auto,'timestamping':'software'}, {**auto,'ptpLossSeconds':True}, {**auto,'ptpRecoverySeconds':5},
+                    {**auto,'ntpSecondary':'192.168.24.20'}, {**P,'clockPolicy':'ptp-only'}):
+            with self.assertRaises(ValueError): m.validate(bad)
+        args=m.chrony_args(auto,'_chrony',pathlib.Path('/run/velvet-ptp-client/chrony'))
+        self.assertIn('port 0',args);self.assertIn('cmdport 0',args);self.assertIn('-R',args)
+        self.assertIn('leapsecmode slew',args);self.assertIn('server 192.168.24.20 iburst minpoll 4 maxpoll 6',args)
+        self.assertFalse(any('makestep' in x or 'initstepslew' in x or x in ('-q','-s') for x in args))
+        with patch.object(m,'ntp_identity',side_effect=ValueError('not installed')),patch.object(m,'check_nic'):
+            with self.assertRaisesRegex(ValueError,'not installed'):m.check_start(auto)
+
+    def test_hysteresis_and_recovery(self):
+        s=m.SourceSelector('ptp-preferred',30,60,0)
+        self.assertIsNone(s.target('gm',0));self.assertIsNone(s.target('gm',2));self.assertEqual(s.target('gm',4),'ptp');s.activated('ptp')
+        self.assertIsNone(s.target(None,6));self.assertIsNone(s.target(None,35));self.assertEqual(s.target(None,36),'ntp')
+        self.assertEqual(s.target('gm',40),'ntp');self.assertEqual(s.target('gm',60),'ntp')
+        self.assertEqual(s.target(None,70),'ntp');self.assertEqual(s.target('gm',80),'ntp')
+        self.assertEqual(s.target('gm',139),'ntp');self.assertEqual(s.target('gm',140),'ptp')
+        s.activated('ptp');self.assertIsNone(s.target('other-gm',141))
+        self.assertEqual(m.SourceSelector('ntp-only',30,60,0).target('gm',0),'ntp')
+
+    def test_flapping_grandmaster_does_not_prevent_ntp(self):
+        s=m.SourceSelector('ptp-preferred',30,60,0)
+        for t in range(0,30,2):
+            self.assertIsNone(s.target('gm' if t%4==0 else None,t))
+        self.assertEqual(s.target('gm',30),'ntp')
+
+    def test_handover_stops_before_new_writer_and_guard(self):
+        calls=[];processes=[]
+        class Fake:
+            def __init__(self):self.returncode=None
+            def poll(self):return self.returncode
+        def start(source):
+            self.assertTrue(all(x.poll() is not None for x in processes));calls.append('start '+source)
+            proc=Fake();processes.append(proc);return proc
+        def stop(proc):calls.append('stop');proc.returncode=0
+        o=m.ClockOwner(stop,lambda:calls.append('guard'),start,lambda *x:None)
+        o.switch('ptp');o.switch('ntp');o.switch('ptp');o.switch(None)
+        self.assertEqual(calls,['guard','start ptp','stop','guard','start ntp','stop','guard','start ptp','stop'])
+        o.switch('ptp');o.stop_process=lambda x:None
+        with self.assertRaisesRegex(RuntimeError,'did not terminate'):o.switch('ntp')
+        self.assertEqual(o.source,'ptp');self.assertEqual(calls.count('start ntp'),1)
+
+    def test_conflict_after_handover_does_not_start_new_writer(self):
+        class Fake:
+            returncode=None
+            def poll(self):return self.returncode
+        def stop(proc):proc.returncode=0
+        o=m.ClockOwner(stop,lambda:None,lambda _:Fake(),lambda *args:None)
+        o.switch('ptp')
+        def blocked():raise RuntimeError('external clock')
+        o.guard=blocked
+        with self.assertRaisesRegex(RuntimeError,'external clock'):o.switch('ntp')
+        self.assertIsNone(o.process);self.assertIsNone(o.source)
+
+    def test_ntp_tracking_requires_fresh_selected_source(self):
+        tracking='Reference ID : C0A81814 (192.168.24.20)\nStratum : 3\nSystem time : 0.000123456 seconds slow of NTP time\nLast offset : -0.000001 seconds\nRoot delay : 0.001 seconds\nRoot dispersion : 0.0001 seconds\nLeap status : Normal\n'
+        sources='^* 192.168.24.20 2 6 377 12 -23us\n'
+        v=m.parse_ntp_tracking(tracking,sources)
+        self.assertTrue(v['synchronized']);self.assertEqual(v['offsetNs'],-123456);self.assertEqual(v['rootDelayNs'],1000000)
+        for bad in (sources.replace('^*','^?'),sources.replace('377','000'),sources.replace(' 12 ',' 5m '),''):
+            self.assertFalse(m.parse_ntp_tracking(tracking,bad)['synchronized'])
+        self.assertFalse(m.parse_ntp_tracking(tracking.replace('Normal','Not synchronised'),sources)['synchronized'])
+        self.assertFalse(m.parse_ntp_tracking(tracking,sources.replace('192.168.24.20','192.168.24.21'))['synchronized'])
 
 if __name__ == "__main__":
     unittest.main()

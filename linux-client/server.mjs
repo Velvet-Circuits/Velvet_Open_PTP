@@ -12,7 +12,7 @@ const assets={'/':['index.html','text/html'], '/app.js':['app.js','text/javascri
 export function createServer({settings={domain:10,mode:'hardware'},collectFn=collect,discoverFn=discoverInterfaces,pollMs=1000,adminFn=adminRequest,managedProfileFn=getManagedProfile,managedCollectFn=managedSnapshot,adminAvailableFn=managementAvailable,historyDir=historyDirectory}={}){
   let snapshot=null,history=[],error=null,closed=false,timer;
   let liveSettings=settings,lastSample=null,profileKey='';
-  async function poll(){try{const profile=await managedProfileFn();const key=profile?JSON.stringify(profile):'';if(key!==profileKey){history=[];lastSample=null;profileKey=key;}liveSettings=profile?{domain:profile.domain,mode:profile.timestamping,managed:true}:settings;snapshot=profile?await managedCollectFn(profile):await collectFn(settings);error=null;
+  async function poll(){try{const profile=await managedProfileFn();const key=profile?JSON.stringify(profile):'';if(key!==profileKey){history=[];lastSample=null;profileKey=key;}liveSettings=profile?{domain:profile.domain,mode:profile.timestamping,clockPolicy:profile.clockPolicy??'ptp-only',managed:true}:settings;snapshot=profile?await managedCollectFn(profile):await collectFn(settings);error=null;
       // The managed engine archives native servo samples independently of the web service.
       if(!profile&&snapshot.timestamp!==lastSample){history.push(snapshot);lastSample=snapshot.timestamp;if(history.length>720)history.shift();}
     }catch(e){snapshot=null;error=String(e.message).slice(0,300);}finally{if(!closed)timer=setTimeout(poll,liveSettings.managed?pollMs:Math.max(pollMs,5000));}}
@@ -44,7 +44,7 @@ export function createServer({settings={domain:10,mode:'hardware'},collectFn=col
         return json(200,{config:renderProfile(JSON.parse(body))});
       }
       if(req.method!=='GET')return json(405,{error:'Method not allowed'});
-      if(path==='/api/status')return json(200,{version:'0.2.4',settings:liveSettings,snapshot,error,pollMs});
+      if(path==='/api/status')return json(200,{version:'0.2.5',settings:liveSettings,snapshot,error,pollMs});
       if(path==='/api/history'){
         const range=rangeFor(url.searchParams.get('minutes'));
         return json(200,{...await summarizeHistory(records(range),range),persistent:!!liveSettings.managed});

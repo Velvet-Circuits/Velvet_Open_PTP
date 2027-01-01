@@ -6,12 +6,20 @@ cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
 source ./runtime.sh
 die() { echo "ERROR: $*" >&2; exit 1; }
 if [[ "${1:-}" == --help && $# == 1 ]]; then
-  echo 'Usage: bash install.sh [--managed]  (as a normal user)'
+  echo 'Usage: bash install.sh [--managed [--with-ntp]]  (as a normal user)'
   echo 'Installs dependencies and runs tests. --managed additionally installs the local management and dashboard services, but never activates clock discipline.'
   exit 0
 fi
 managed=0
-if [[ "${1:-}" == --managed && $# == 1 ]]; then managed=1; elif [[ $# != 0 ]]; then die 'Unknown argument. Use --help.'; fi
+with_ntp=0
+for argument in "$@"; do
+  case "$argument" in
+    --managed) (( managed == 0 )) || die 'Duplicate --managed'; managed=1 ;;
+    --with-ntp) (( with_ntp == 0 )) || die 'Duplicate --with-ntp'; with_ntp=1 ;;
+    *) die 'Unknown argument. Use --help.' ;;
+  esac
+done
+(( ! with_ntp || managed )) || die '--with-ntp requires --managed.'
 (( EUID != 0 )) || die 'Run as your regular Ubuntu user (not sudo); the installer will request sudo when needed.'
 [[ -r /etc/os-release ]] || die 'Cannot identify operating system.'
 source /etc/os-release
@@ -36,6 +44,14 @@ for package in ethtool ca-certificates curl xz-utils procps python3 iproute2; do
   installed "$package" || packages+=("$package")
 done
 new_ptp=0
+new_ntp=0
+if (( with_ntp )) && ! installed chrony; then
+  # Never replace an unrelated system time daemon automatically.
+  [[ ! -e /etc/chrony ]] || die 'Existing Chrony configuration found; review the package installation first.'
+  command -v chronyd >/dev/null && die 'Existing non-package chronyd detected.'
+  packages+=(chrony)
+  new_ntp=1
+fi
 if ! installed linuxptp; then
   status="$(dpkg-query -W -f='${db:Status-Status}' linuxptp 2>/dev/null || true)"
   [[ -z "$status" || "$status" == not-installed ]] || die "LinuxPTP is in dpkg state '$status'. Review the existing installation first."
@@ -86,6 +102,16 @@ if (( new_ptp )); then
   sudo systemctl mask "${units[@]}"
   echo 'These masks remain in place intentionally; dedicated Velvet test units have different names.'
 fi
+if (( new_ntp )); then
+  sudo apt-get -s install --no-install-recommends --no-upgrade --no-remove chrony >/dev/null || die 'Chrony requires a package migration; resolve the existing NTP package explicitly, then retry.'
+  unit_files="$(systemctl list-unit-files --no-legend --no-pager)" || die 'Cannot enumerate systemd unit files.'
+  for unit in chrony.service chronyd.service; do
+    state="$(awk -v unit="$unit" '$1==unit {print $2}' <<< "$unit_files")"
+    case "$state" in ''|masked) ;; *) die "Existing $unit ($state); review before installing." ;; esac
+  done
+  echo 'Fresh Chrony installation: masking distribution clock units before APT. Velvet uses its own supervised process.'
+  sudo systemctl mask chrony.service chronyd.service
+fi
 if (( ${#packages[@]} )); then
   printf 'Installing Ubuntu dependencies: %s\n' "${packages[*]}"
   sudo apt-get install -y --no-install-recommends --no-upgrade --no-remove "${packages[@]}"
@@ -95,6 +121,9 @@ fi
 for executable in ptp4l phc2sys pmc ethtool systemctl journalctl; do
   command -v "$executable" >/dev/null || die "Missing required command after installation: $executable"
 done
+if (( with_ntp )); then
+  command -v chronyd >/dev/null && command -v chronyc >/dev/null || die 'Chrony executables are unavailable.'
+fi
 node="$(velvet_find_node || true)"
 if [[ -z "$node" ]]; then
   runtime="$(velvet_runtime_root)"

@@ -7,6 +7,7 @@ import {mkdtemp,writeFile,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {rangeFor,readHistory,summarizeHistory,csvRow} from '../history.mjs';
+import {normalizeProfile} from '../admin.mjs';
 const profile={...defaults,interface:'enp4s0'};
 const pmc=`a-1 seq 0 RESPONSE MANAGEMENT PORT_DATA_SET
  portState SLAVE
@@ -98,4 +99,19 @@ test('persistent history retains extrema, statistics, events and native CSV rows
    assert.equal((await fetch(addr+'/api/history?minutes=999999')).status,400);
   }finally{server.close();server.closeAllConnections();await once(server,'close');}
  }finally{await rm(dir,{recursive:true,force:true});}
+});
+test('legacy managed profile defaults to PTP only and retains explicit opt-in',()=>{
+ const old={...profile,syncSystemClock:false,expectedUtcOffset:37};
+ const p=normalizeProfile(old);assert.equal(p.clockPolicy,'ptp-only');assert.equal(p.syncSystemClock,false);
+ assert.equal(p.ptpLossSeconds,30);assert.equal(p.ptpRecoverySeconds,60);
+ const explicit={...p,clockPolicy:'ntp-only',ntpPrimary:'192.168.24.20'};assert.deepEqual(normalizeProfile(explicit),explicit);
+});
+test('NTP estimates are separate from PTP target excursions and exported separately',async()=>{
+ const now=Date.now(),range=rangeFor('10',now),stamp=new Date(now-3000).toISOString();
+ const ntp={kind:'sample',source:'ntp',timestamp:stamp,offsetNs:50000,server:'192.168.24.20',stratum:3,rootDispersionNs:100000,delayNs:1000000};
+ const ptp={kind:'sample',source:'ptp',timestamp:stamp,offsetNs:12000};
+ const result=await summarizeHistory([ntp,ptp],range);
+ assert.equal(result.stats.ntp.count,1);assert.equal(result.stats.ntp.maxNs,50000);assert.equal(result.stats.ntp.overTarget,0);
+ assert.equal(result.stats.ptp.overTarget,1);assert.equal(result.events.length,1);assert.equal(result.points[0].ntp.offsetNs,50000);
+ assert.match(csvRow(ntp),/,50000,192\.168\.24\.20,3,100000,/);
 });

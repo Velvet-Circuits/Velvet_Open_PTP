@@ -1,4 +1,4 @@
-# Velvet Open PTP Linux Client — v0.2.4 managed development preview
+# Velvet Open PTP Linux Client — v0.2.5 managed development preview
 
 MIT-licensed client dashboard and configuration generator for LinuxPTP. Target: Ubuntu 24.04 and 26.04, initially a single-interface ordinary clock. LinuxPTP and ethtool are separate system dependencies; they are not redistributed. The client can work independently of the Grandmaster and Windows component.
 
@@ -128,10 +128,32 @@ Stopping does not restore a previous clock value or time service. Restore the or
 
 ## Limits and next milestone
 
-This is a development preview. It has parser, API, runtime-selection, telemetry and privileged-profile/control unit tests. Real Ubuntu hardware, APT installation, AppArmor, systemd activation, persistent storage under systemd and reboot validation remain required. No automatic migration of existing clock services, automatic NTP failover, Internet-facing management, standards-certified failover/leap handling or Debian package yet. Before using permanent system clock discipline, independently validate lost Sync/Announce, restart, both timestamp modes, UTC properties and absolute accuracy. The specific setting combinations do not assert AES67/SMPTE/gPTP compliance.
+This is a development preview. It has parser, API, runtime-selection, telemetry, clock-policy, handover and privileged-profile/control unit tests. Real Ubuntu hardware, APT installation, AppArmor, systemd activation, persistent storage under systemd, NTP acquisition, failover and reboot validation remain required. No automatic migration of existing clock services, Internet-facing management, standards-certified failover/leap handling or Debian package yet. Before using permanent system clock discipline, independently validate lost Sync/Announce, restart, both timestamp modes, UTC properties and absolute accuracy. The specific setting combinations do not assert AES67/SMPTE/gPTP compliance.
 
-## Proposed NTP fallback (not active in this version)
+## Managed time-source policy (v0.2.5)
 
-Mobile encoders may encounter networks with no PTP Grandmaster. An opt-in PTP-preferred time-source policy could use a configured local NTP server through Chrony, return to a validated PTP Grandmaster only after a stable acquisition interval, and report PTP, NTP, acquisition or unsynchronized/holdover explicitly. Only one process may discipline `CLOCK_REALTIME` at any time. A later implementation must validate both the handover and the return to PTP, avoid clock steps, handle unreachable NTP and loss of PTP, and never allow fallback to silently bypass an administrator's selected policy. The present PTP-only profile and conflict protection remain unchanged.
+Existing profiles transparently retain **PTP only**, with their existing explicit system-clock opt-in. The management form offers:
+
+- **PTP only:** existing hardware or software PTP supervisor; no NTP writer.
+- **NTP only:** Chrony synchronizes the system clock from one or two explicitly configured NTP servers; no ptp4l or phc2sys process is started. The PTP interface is not required in this mode.
+- **PTP preferred · NTP fallback:** hardware PTP only in this preview. ptp4l maintains/monitors the NIC PHC independently. PTP is preferred after three consistent, validated Grandmaster observations and a fresh locked PHC sample within 10 µs during acquisition. If validation or the PHC lock is lost, phc2sys is stopped immediately; NTP starts after the configurable loss timeout (30 s default). If no qualified GM has ever appeared, the same timeout applies. A flapping GM does not repeatedly postpone fallback. When NTP is active, the same validated GM must stay qualified for the configured recovery interval (60 s default) before returning to PTP. A transient offset excursion while a valid, locked PTP writer is active is recorded, not treated as loss by itself.
+
+NTP policies require explicit **Synchronize system clock**, a valid primary server (IPv4, IPv6 or DNS name; optional distinct secondary) and installed Chrony. No public NTP pool is silently selected. Choose a trusted server on the production network. The Chrony instance is supervised in the existing managed service, runs in the foreground as the distribution Chrony service account after dropping privileges, uses only fixed command-line directives plus validated server names, has a dedicated Unix control socket and PID file in `/run/velvet-ptp-client/chrony`, disables NTP server and UDP command listeners, requests slew-only leap handling and does not use `makestep`, RTC initialization or the distribution `chrony.conf`. NTP correction is intentionally limited to a maximum slew rate of 1000 ppm; a badly incorrect clock may take time to converge. Narrow Chrony AppArmor path overrides are added only for an enforced supported package profile; existing policy remains enforced. NTP packets are not authenticated in this preview.
+
+The supervisor stops and waits for its previous system-clock writer, checks for external clock processes again, and only then launches the next writer. A failed stop or a detected external time service blocks handover; process exit is recorded and retried with a delay. The external-service check is not a system-wide lock against arbitrary privileged programs. Keep distribution `chrony.service`, `chronyd.service`, `systemd-timesyncd.service` and any other system clock writers stopped/disabled on a managed clock host. Never run an external Chrony instance concurrently. If NTP is unreachable, the GUI reports acquisition/unverified or holdover, not synchronized. If Chrony's private control socket cannot report status for 15 seconds, the supervisor stops it and retries after a delay instead of leaving an unobservable clock writer running. NTP tracking estimates are separate from PTP servo readings and the PTP 10 µs target; they appear as a separate graph series/CSV field when a reachable source is selected and tracking is valid.
+
+### Install / upgrade and test
+
+On hosts already running the previous managed client, stop it and disable its boot startup before changing the profile; the installer does not silently change your selected policy:
+
+```bash
+sudo systemctl disable --now velvet-ptp-client.service
+git pull --ff-only
+bash install.sh --managed --with-ntp
+```
+
+If Chrony is already installed the installer preserves its distribution configuration and existing unit states. On a fresh host `--with-ntp` installs missing Chrony only if APT does not need to remove another package; it protects absent distribution Chrony units against automatic start. If APT reports a conflicting time-daemon package, explicitly resolve that migration first; the installer will not remove it automatically. Plain `--managed` still works without Chrony for PTP-only profiles. No clock discipline is started by installation.
+
+Test off-air on Ubuntu before enabling boot startup. First validate NTP-only against a trusted server; inspect the dashboard for the selected server, stratum and synchronized status. Stop the client, apply PTP preferred, start with PTP available and verify a single `phc2sys` writer. Remove only the Grandmaster reference (do not disrupt remote network connectivity); confirm phc2sys exits, wait the loss timer, then confirm one Chrony writer and a verified NTP source. Restore the GM, wait the recovery timer, confirm the Chrony process exits before phc2sys starts. Verify PTP-only regression and unavailable NTP/GM behavior. Inspect `journalctl -u velvet-ptp-client.service` and the archived `clock_writer_*`, `grandmaster_*`, `ntp_source_state_changed` events; do not enable boot startup until actual hardware validation passes.
 
 See the LinuxPTP manuals: https://www.linuxptp.org/documentation/ptp4l/ , https://www.linuxptp.org/documentation/pmc/ and https://www.linuxptp.org/documentation/phc2sys/ .

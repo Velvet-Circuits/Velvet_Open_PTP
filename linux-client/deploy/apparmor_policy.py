@@ -18,6 +18,11 @@ RULES = {
         "  /run/phc2sys.[0-9]* rw,",
     ),
     "phc2sys": ("  /run/velvet-ptp-client/ptp4l rw,",),
+    "chronyd": (
+        "  /run/velvet-ptp-client/chrony/ rw,",
+        "  /run/velvet-ptp-client/chrony/chronyd.pid rw,",
+        "  /run/velvet-ptp-client/chrony/chronyd.sock rw,",
+    ),
 }
 
 def has_include(text, program):
@@ -58,7 +63,7 @@ def plan(root, loaded):
 def apply(root, loaded, reload_profile):
     profiles, overrides = plan(root, loaded)
     if not profiles:
-        print("No enforced ptp4l/phc2sys profiles detected; leaving policy unchanged.")
+        print("No enforced ptp4l/phc2sys/chronyd profiles detected; leaving policy unchanged.")
         return
     if len(profiles) > len(overrides):
         print("phc2sys uses the shared ptp4l local AppArmor override.")

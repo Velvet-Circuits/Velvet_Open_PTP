@@ -76,5 +76,18 @@ class AppArmorTests(unittest.TestCase):
             m.apply(root, set(), lambda _: self.fail("unexpected reload"))
             self.assertEqual(list((root / "local").iterdir()), [])
 
+    def test_chrony_fixed_local_socket_and_pid_paths(self):
+        with tempfile.TemporaryDirectory() as d:
+            root=pathlib.Path(d);self.setup_profiles(root)
+            profile=root/'usr.sbin.chronyd'
+            original='/usr/sbin/chronyd {\n  include if exists <local/usr.sbin.chronyd>\n}\n'
+            profile.write_text(original)
+            calls=[];m.apply(root,LOADED|{'/usr/sbin/chronyd (enforce)'},lambda p:calls.append(p.name))
+            override=(root/'local'/'usr.sbin.chronyd').read_text()
+            self.assertIn('/run/velvet-ptp-client/chrony/chronyd.sock rw,',override)
+            self.assertIn('/run/velvet-ptp-client/chrony/chronyd.pid rw,',override)
+            self.assertNotIn('**',override);self.assertEqual(profile.read_text(),original)
+            self.assertIn('usr.sbin.chronyd',calls)
+
 if __name__ == "__main__":
     unittest.main()

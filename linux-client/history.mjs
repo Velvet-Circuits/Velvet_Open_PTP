@@ -29,7 +29,7 @@ export async function* readHistory(directory,range){
         const time=Date.parse(r?.timestamp);
         if(!Number.isFinite(time)||time<range.from||time>range.to)continue;
         if(r.kind==='event'&&typeof r.event==='string')yield r;
-        else if(r.kind==='sample'&&['ptp','system'].includes(r.source)&&Number.isFinite(r.offsetNs))yield r;
+        else if(r.kind==='sample'&&['ptp','system','ntp'].includes(r.source)&&Number.isFinite(r.offsetNs))yield r;
       }
     }catch(e){if(e.code!=='ENOENT')throw e;}
     finally{reader.close();input.destroy();}
@@ -39,7 +39,7 @@ export async function* readHistory(directory,range){
 const emptyStats=()=>({count:0,sum:0,squares:0,max:0,overTarget:0,absolute:[],delayCount:0,delaySum:0,delayMin:null,delayMax:null});
 function addStat(a,r){
   const n=r.offsetNs,abs=Math.abs(n);a.count++;a.sum+=n;a.squares+=n*n;a.max=Math.max(a.max,abs);
-  if(abs>target)a.overTarget++;
+  if(r.source!=='ntp'&&abs>target)a.overTarget++;
   a.absolute.push(abs);
   if(Number.isFinite(r.delayNs)){a.delayCount++;a.delaySum+=r.delayNs;a.delayMin=a.delayMin===null?r.delayNs:Math.min(a.delayMin,r.delayNs);a.delayMax=a.delayMax===null?r.delayNs:Math.max(a.delayMax,r.delayNs);}
 }
@@ -52,12 +52,12 @@ function summarize(a){
 // Every bucket retains both extrema. A long range therefore never hides a spike.
 export async function summarizeHistory(records,range){
   const step=Math.max(1000,Math.ceil((range.to-range.from)/1200/1000)*1000);
-  const buckets=new Map(),stats={ptp:emptyStats(),system:emptyStats()},events=[];
+  const buckets=new Map(),stats={ptp:emptyStats(),system:emptyStats(),ntp:emptyStats()},events=[];
   let first=null,last=null;
   for await(const r of records){
     const time=Date.parse(r.timestamp);
     if(!Number.isFinite(time)||time<range.from||time>range.to)continue;
-    if(r.kind==='event'||r.kind==='sample'&&Math.abs(r.offsetNs)>target){
+    if(r.kind==='event'||r.kind==='sample'&&r.source!=='ntp'&&Math.abs(r.offsetNs)>target){
       events.push(r);if(events.length>50)events.shift();
     }
     if(r.kind!=='sample'||!Object.hasOwn(stats,r.source)||!Number.isFinite(r.offsetNs))continue;
@@ -65,16 +65,16 @@ export async function summarizeHistory(records,range){
     addStat(stats[r.source],r);
     const index=Math.floor((time-range.from)/step);
     let b=buckets.get(index);
-    if(!b){b={timestamp:new Date(range.from+index*step).toISOString(),ptp:null,system:null};buckets.set(index,b);}
+    if(!b){b={timestamp:new Date(range.from+index*step).toISOString(),ptp:null,system:null,ntp:null};buckets.set(index,b);}
     const n=r.offsetNs,v=b[r.source];
     if(!v)b[r.source]={minNs:n,maxNs:n,offsetNs:n,count:1};
     else{v.minNs=Math.min(v.minNs,n);v.maxNs=Math.max(v.maxNs,n);v.count++;if(Math.abs(n)>Math.abs(v.offsetNs))v.offsetNs=n;}
   }
   return {from:new Date(range.from).toISOString(),to:new Date(range.to).toISOString(),first:first===null?null:new Date(first).toISOString(),last:last===null?null:new Date(last).toISOString(),
-    bucketMs:step,points:[...buckets.entries()].sort((a,b)=>a[0]-b[0]).map(x=>x[1]),stats:{ptp:summarize(stats.ptp),system:summarize(stats.system)},events:events.reverse()};
+    bucketMs:step,points:[...buckets.entries()].sort((a,b)=>a[0]-b[0]).map(x=>x[1]),stats:{ptp:summarize(stats.ptp),system:summarize(stats.system),ntp:summarize(stats.ntp)},events:events.reverse()};
 }
 
-export const csvHeader='timestamp,ptp_offset_ns,system_servo_offset_ns,source,delay_ns,servo_state,freq_ppb,monotonic_sec,anomaly,domain,interface,timestamping,session,event,detail\n';
+export const csvHeader='timestamp,ptp_offset_ns,system_servo_offset_ns,source,delay_ns,servo_state,freq_ppb,monotonic_sec,anomaly,domain,interface,timestamping,session,event,detail,ntp_offset_ns,ntp_server,ntp_stratum,ntp_root_dispersion_ns,ntp_last_offset_ns,clock_policy\n';
 function cell(v){
   if(v==null)return '';
   if(typeof v==='number'||typeof v==='boolean')return String(v);
@@ -83,4 +83,4 @@ function cell(v){
   if(/^[=+\-@]/.test(s))s="'"+s;
   return /[",\r\n]/.test(s)?'"'+s.replaceAll('"','""')+'"':s;
 }
-export function csvRow(r){return [r.timestamp,r.source==='ptp'?r.offsetNs:null,r.source==='system'?r.offsetNs:null,r.source,r.delayNs,r.servoState,r.freqPpb,r.monotonicSec,r.kind==='sample'?Math.abs(r.offsetNs)>target:null,r.domain,r.interface,r.timestamping,r.session,r.event,r.detail].map(cell).join(',')+'\n';}
+export function csvRow(r){return [r.timestamp,r.source==='ptp'?r.offsetNs:null,r.source==='system'?r.offsetNs:null,r.source,r.delayNs,r.servoState,r.freqPpb,r.monotonicSec,r.kind==='sample'&&r.source!=='ntp'?Math.abs(r.offsetNs)>target:null,r.domain,r.interface,r.timestamping,r.session,r.event,r.detail,r.source==='ntp'?r.offsetNs:null,r.server,r.stratum,r.rootDispersionNs,r.lastOffsetNs,r.clockPolicy].map(cell).join(',')+'\n';}

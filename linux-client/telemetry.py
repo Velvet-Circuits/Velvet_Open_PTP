@@ -43,6 +43,7 @@ class Telemetry:
         self.directory = pathlib.Path(directory)
         self.session = uuid.uuid4().hex
         self.context = {k: profile[k] for k in ('interface', 'domain', 'timestamping')}
+        self.context['clockPolicy'] = profile.get('clockPolicy', 'ptp-only')
         self.pending = queue.Queue(maxsize=4096)
         self.error = None
         self.closed = False
