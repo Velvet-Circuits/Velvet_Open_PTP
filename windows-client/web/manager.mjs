@@ -136,6 +136,6 @@ export class Manager {
     finally { await file?.close().catch(()=>{});this.reading=false; }
   }
   snapshot() {
-    return {version:'0.1.3-preview',historyArchive:this.archive.status(),config:this.config,runConfig:this.runConfig,state:this.state,message:this.message,pid:this.pid,exitCode:this.exitCode,lastError:this.lastError,log:this.log?path.basename(this.log):null,uptimeMs:this.startedAt===null?null:Math.round((this.state==='stopped'||this.state==='uncertain'?this.endedAt:this.clock())-this.startedAt),inventory:this.inventory,telemetry:this.telemetry.snapshot({running:this.state==='running'||this.state==='stopping',adjustClock:this.runConfig?.adjustClock===true})};
+    return {version:'0.1.4-preview',historyArchive:this.archive.status(),config:this.config,runConfig:this.runConfig,state:this.state,message:this.message,pid:this.pid,exitCode:this.exitCode,lastError:this.lastError,log:this.log?path.basename(this.log):null,uptimeMs:this.startedAt===null?null:Math.round((this.state==='stopped'||this.state==='uncertain'?this.endedAt:this.clock())-this.startedAt),inventory:this.inventory,telemetry:this.telemetry.snapshot({running:this.state==='running'||this.state==='stopping',adjustClock:this.runConfig?.adjustClock===true})};
   }
 }
