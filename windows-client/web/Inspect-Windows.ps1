@@ -33,5 +33,10 @@ public static class VelvetClockRead {
             $probe=[pscustomobject]@{ adjustment=$a; increment=$i; disabled=$d; ppm=$ppm }
         }
     } catch { $probe=$null }
-    [pscustomobject]@{ sampledAt=[DateTime]::UtcNow.ToString('o'); elevated=$who.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator); adapters=$adapters; listeners=$listeners; ptpd=$ptpd; w32time=$w32time; clock=$probe; preflightAvailable=$preflight; warnings=$warnings } | ConvertTo-Json -Depth 5 -Compress
+    $ntpConfig=$null
+    try {
+        $ntp=Get-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Services\W32Time\Parameters'
+        $ntpConfig=[pscustomobject]@{type=[string]$ntp.Type;peers=[string]$ntp.NtpServer;policyPresent=(Test-Path -LiteralPath 'HKLM:\SOFTWARE\Policies\Microsoft\W32Time')}
+    } catch { $warnings+=('Windows Time configuration unavailable: '+$_.Exception.Message) }
+    [pscustomobject]@{ ntpConfig=$ntpConfig; sampledAt=[DateTime]::UtcNow.ToString('o'); elevated=$who.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator); adapters=$adapters; listeners=$listeners; ptpd=$ptpd; w32time=$w32time; clock=$probe; preflightAvailable=$preflight; warnings=$warnings } | ConvertTo-Json -Depth 5 -Compress
 } catch { [Console]::Error.WriteLine($_.Exception.Message); exit 1 }

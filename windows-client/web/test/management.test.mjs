@@ -8,12 +8,13 @@ import {EventEmitter} from 'node:events';
 import {once} from 'node:events';
 import http from 'node:http';
 import {Telemetry} from '../telemetry.mjs';
+import {POLICY_DEFAULTS} from '../clock-policy.mjs';
 import {Manager,validateConfig,checkPreflight} from '../manager.mjs';
 import {createServer} from '../server.mjs';
 import {readHistory,rangeFor} from '../history.mjs';
 
 const guid='{11111111-2222-3333-4444-555555555555}';
-const config={interfaceGuid:guid,domain:10,adjustClock:false,legacyTimestamp:false,allowSharedPorts:false};
+const config={interfaceGuid:guid,domain:10,adjustClock:false,legacyTimestamp:false,allowSharedPorts:false,...POLICY_DEFAULTS};
 const inventory={adapters:[{guid,status:'Up'}],listeners:[],ptpd:[],elevated:true,w32time:'Stopped'};
 const line='2026-01-01 12:00:02:000000000, slv, 001122fffe334455/01, 0.000034700, -0.000004800, 0.000035100, 0.000034900, -72040';
 
