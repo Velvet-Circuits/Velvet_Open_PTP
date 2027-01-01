@@ -46,3 +46,7 @@ Save the trusted NTP profile, optionally test the saved peers, then choose **Con
 ### 0.1.8 acquisition status
 
 The dashboard displays **PTP ACQUIRING** while the active native engine waits for a valid aligned E2E path delay. The bounded acquisition window is 60 s only if fresh raw samples continue from the same grandmaster; loss of raw samples and changes of master still release the writer, and after the first qualified delay the existing 5 s watchdog applies. Large reported offsets (over 1 ms) are shown as warnings, not green. See the [native E2E notes](../README.md#e2e-recovery-and-acquisition-018-preview). Software timestamps are not hardware timestamps.
+
+### 0.1.9 acquisition fix
+
+The native Delay_Req pre-send timestamp is converted to the same PTP time scale as Sync receive timestamps. The existing acquisition guard and PTP/NTP handover policy are unchanged. See the [native regression notes](../README.md#e2e-time-scale-correction-019-preview).

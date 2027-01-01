@@ -13,8 +13,31 @@ static uint64_t fakeTick;
 static unsigned updates;
 static int stepOffset;
 static TimeInternal received, origin, correction;
+static TimeInternal fakeUtc;
+static Octet fakePacket[PACKET_SIZE];
+static ssize_t fakeEventLength, fakeGeneralLength;
+static unsigned sends;
 
 static ULONGLONG testTick(void) { return fakeTick; }
+static void testGetTime(TimeInternal *time) { *time = fakeUtc; }
+static ssize_t testSendEvent(Octet *buf, UInteger16 length, NetPath *path)
+{ (void)buf; (void)path; ++sends; return length; }
+static ssize_t testRecvEvent(Octet *buf, TimeInternal *time, NetPath *path)
+{
+    ssize_t length = fakeEventLength;
+    (void)path;
+    if (length) { memcpy(buf, fakePacket, (size_t)length); *time = fakeUtc; }
+    fakeEventLength = 0;
+    return length;
+}
+static ssize_t testRecvGeneral(Octet *buf, TimeInternal *time, NetPath *path)
+{
+    ssize_t length = fakeGeneralLength;
+    (void)path;
+    if (length) { memcpy(buf, fakePacket, (size_t)length); *time = fakeUtc; }
+    fakeGeneralLength = 0;
+    return length;
+}
 static void testInitClock(RunTimeOpts *opts, PtpClock *clock) { (void)opts; (void)clock; }
 static void testUpdateOffset(TimeInternal *o, TimeInternal *r,
     offset_from_master_filter *filter, RunTimeOpts *opts, PtpClock *clock, TimeInternal *c)
@@ -28,11 +51,19 @@ static void testUpdateClock(RunTimeOpts *opts, PtpClock *clock)
 { (void)opts; (void)clock; ++updates; }
 
 #define GetTickCount64 testTick
+#define getTime testGetTime
+#define netSendEvent testSendEvent
+#define netRecvEvent testRecvEvent
+#define netRecvGeneral testRecvGeneral
 #define initClock testInitClock
 #define updateOffset testUpdateOffset
 #define updateClock testUpdateClock
 #include "protocol.c"
 #undef GetTickCount64
+#undef getTime
+#undef netSendEvent
+#undef netRecvEvent
+#undef netRecvGeneral
 #undef initClock
 #undef updateOffset
 #undef updateClock
@@ -50,6 +81,9 @@ static void session(void)
     test_clock.announceReceiptTimeout = 3;
     fakeTick = 100;
     updates = 0;
+    sends = 0;
+    fakeEventLength = fakeGeneralLength = 0;
+    memset(&fakeUtc, 0, sizeof(fakeUtc));
     stepOffset = 0;
     ptpClock = &test_clock;
     toState(PTP_SLAVE, &rtOpts, &test_clock);
@@ -224,6 +258,100 @@ static int foreignParent(void)
     return 1;
 }
 
+/* Replay the field failure through the actual RX dispatcher, issueDelayReq
+ * and DelayResp handler. The mocked Windows clock returns *UTC*, while the
+ * master origin/receipt timestamps use the selected PTP time scale.
+ * The 0.1.8 missing TX conversion causes the request to predate both anchors. */
+static void dispatchFixture(unsigned kind, uint16_t seq, unsigned sec, unsigned ns, int twoStep)
+{
+    timestamp(fakePacket, sec, ns);
+    fakePacket[0] = (Octet)kind;
+    fakePacket[1] = 2;
+    fakePacket[4] = test_clock.domainNumber;
+    fakePacket[6] = twoStep ? TWO_STEP_FLAG : 0;
+    memcpy(fakePacket+20, test_clock.parentPortIdentity.clockIdentity, CLOCK_IDENTITY_LENGTH);
+    fakePacket[28] = (Octet)(test_clock.parentPortIdentity.portNumber >> 8);
+    fakePacket[29] = (Octet)test_clock.parentPortIdentity.portNumber;
+    fakePacket[30] = (Octet)(seq >> 8);
+    fakePacket[31] = (Octet)seq;
+    if (kind == DELAY_RESP) {
+        memcpy(fakePacket+44, test_clock.portIdentity.clockIdentity, CLOCK_IDENTITY_LENGTH);
+        fakePacket[52] = (Octet)(test_clock.portIdentity.portNumber >> 8);
+        fakePacket[53] = (Octet)test_clock.portIdentity.portNumber;
+        fakeGeneralLength = DELAY_RESP_LENGTH;
+    } else if (kind == FOLLOW_UP) {
+        fakeGeneralLength = FOLLOW_UP_LENGTH;
+    } else {
+        fakeEventLength = SYNC_LENGTH;
+    }
+    test_clock.message_activity = TRUE; /* bypass real network poll */
+    handle(&rtOpts, &test_clock);
+}
+
+static int utcExchange(int utcOffset)
+{
+    const int epoch = 1798810000;
+    const int ptpSecond = epoch + utcOffset;
+    session();
+    test_clock.currentUtcOffset = (Integer16)utcOffset;
+    test_clock.versionNumber = 2;
+    test_clock.portIdentity.clockIdentity[0] = 5;
+    test_clock.portIdentity.portNumber = 7;
+
+    /* Field-sized phase error, with two Sync anchors one second apart.
+     * Raw offset evolves by -51912 ns. True path is 100000 ns. */
+    fakeTick = 1000;
+    fakeUtc.seconds = epoch;
+    fakeUtc.nanoseconds = 100000000;
+    dispatchFixture(0, 1, 0, 0, 1);
+    dispatchFixture(FOLLOW_UP, 1, ptpSecond, 479348261, 0);
+    CHECK(e2ePair.count == 1 && received.seconds == ptpSecond);
+    CHECK(e2ePair.a[0].forward == -379348261LL);
+
+    fakeTick = 1500;
+    fakeUtc.nanoseconds = 600000000;
+    issueDelayReq(&rtOpts, &test_clock);
+    CHECK(sends == 1 && e2ePair.active);
+    CHECK(e2ePair.tx == (int64_t)ptpSecond*1000000000LL + 600000000LL);
+    CHECK(test_clock.delay_req_send_time.seconds == ptpSecond);
+
+    /* Matching response arrives before the second Sync: delay must wait
+     * for the bracket rather than integrate a stale/negative observation. */
+    fakeTick = 1501;
+    dispatchFixture(DELAY_RESP, 0, ptpSecond, 979574217, 0);
+    CHECK(e2ePair.response && e2ePair.reverse == 379574217LL);
+    CHECK(test_clock.meanPathDelay.nanoseconds == 0);
+
+    fakeTick = 2000;
+    fakeUtc.seconds = epoch + 1;
+    fakeUtc.nanoseconds = 100000000;
+    dispatchFixture(0, 2, 0, 0, 1);
+    dispatchFixture(FOLLOW_UP, 2, ptpSecond+1, 479400173, 0);
+    CHECK(test_clock.meanPathDelay.seconds == 0);
+    CHECK(test_clock.meanPathDelay.nanoseconds == 100000);
+    CHECK(e2eLastValid == fakeTick && !e2ePair.active);
+
+    /* An advertised UTC offset change under the same parent invalidates
+     * anchors and any outstanding request from the old scale. */
+    fakeTick = 2250;
+    fakeUtc.nanoseconds = 350000000;
+    issueDelayReq(&rtOpts, &test_clock);
+    CHECK(e2ePair.active);
+    test_clock.currentUtcOffset++;
+    fakeTick = 3000;
+    fakeUtc.seconds = epoch+2;
+    fakeUtc.nanoseconds = 100000000;
+    dispatchFixture(0, 3, 0, 0, 1);
+    dispatchFixture(FOLLOW_UP, 3, ptpSecond+3, 479400173, 0);
+    CHECK(!e2ePair.active && e2ePair.count == 1);
+    CHECK(test_clock.meanPathDelay.nanoseconds == 0 && !e2eLastValid);
+    return 1;
+}
+static int utcRegression(void)
+{
+    return utcExchange(37) && utcExchange(38) && utcExchange(0) && utcExchange(-5);
+}
+
 int main(void)
 {
     unsigned i, passed=0;
@@ -237,7 +365,8 @@ int main(void)
         {"one-step watermark", oneStep},
         {"clock step invalidation", stepInvalidates},
         {"state transition reset", stateReset},
-        {"foreign parent rejection", foreignParent}
+        {"foreign parent rejection", foreignParent},
+        {"UTC/PTP E2E handler replay (37, 38, 0, -5 s; epoch change)", utcRegression}
     };
     for(i=0;i<sizeof(tests)/sizeof(tests[0]);i++) {
         int ok = tests[i].test(); passed += ok;
