@@ -37,6 +37,8 @@ export function parseNtpStatus(result,config,elapsedSeconds){
   return {source,expected,stratum,leap,error,ageSeconds:age,offsetNs:valid?ns(phase):null,rootDispersionNs:valid?ns(dispersion):null,valid,
     status:valid?'NTP VERIFIED':expected?'NTP ACQUIRING / HOLDOVER':'NTP SOURCE UNVERIFIED'};
 }
+const rawFresh=t=>t?.fresh===true&&t.state==='slv'&&t.master&&t.sample&&t.sample.ageMs<=5000;
+const PTP_ACQUIRE_LIMIT_MS=60000, PTP_FIRST_SAMPLE_MS=20000;
 const fresh=t=>t?.fresh===true&&t.state==='slv'&&t.master&&t.sample?.valid===true&&t.sample.ageMs<=5000;
 // Driver methods are injected in tests. startNative/stopNative promise confirmed
 // process state; service actions promise confirmed service state. Every handover
@@ -124,7 +126,8 @@ export class ClockPolicy {
     this.transition('handover','none','Windows Time stopped; starting active PTP');
     await this.d.startNative({...this.config,clockPolicy:'ptp-only',adjustClock:true},this.ack);
     this.activeMaster=master;this.lastGood=null;this.ptpStarted=this.now();this.lossSince=null;
-    this.transition('ptp','ptp','PTP active; awaiting fresh qualified samples');
+    this.lastRaw=null;
+    this.transition('ptp-acquiring','ptp','PTP acquiring a valid path delay; clock correction gated by native engine');
   }
   async losePtp(reason){
     this.transition('handover','ptp',reason);
@@ -171,11 +174,16 @@ export class ClockPolicy {
         }
         if(this.ownedNtp&&s.state!=='Running')throw Error('Windows Time no longer running');
         const t=this.d.native().telemetry,now=this.now();
-        if(this.phase==='ptp'){
+        if(this.phase==='ptp'||this.phase==='ptp-acquiring'){
           if(n.state==='stopped'){await this.losePtp('PTP process exited');return;}
-          if(fresh(t)&&t.master===this.activeMaster){this.lastGood=now-t.sample.ageMs;return;}
+          if(fresh(t)&&t.master===this.activeMaster){this.lastGood=now-t.sample.ageMs;if(this.phase==='ptp-acquiring')this.transition('ptp','ptp','PTP fresh qualified delay; disciplining clock');return;}
           if(t?.fresh&&t.state==='slv'&&t.master&&t.master!==this.activeMaster){await this.losePtp('Grandmaster changed; requalification required');return;}
-          if(this.lastGood!==null?(now-this.lastGood>=5000||(t?.fresh&&t.state!=='slv')):now-this.ptpStarted>=20000)
+          if(this.phase==='ptp-acquiring'){
+            if(rawFresh(t)&&t.master===this.activeMaster)this.lastRaw=now-t.sample.ageMs;
+            if(now-this.ptpStarted>=PTP_ACQUIRE_LIMIT_MS ||
+               (this.lastRaw!==null?now-this.lastRaw>=5000||(t?.fresh&&t.state!=='slv'):now-this.ptpStarted>=PTP_FIRST_SAMPLE_MS))
+              await this.losePtp('PTP acquisition timed out or master lost; releasing active writer');
+          }else if(now-this.lastGood>=5000||(t?.fresh&&t.state!=='slv'))
             await this.losePtp('PTP samples absent or invalid; releasing active writer');
           return;
         }

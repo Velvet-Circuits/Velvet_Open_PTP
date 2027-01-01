@@ -25,7 +25,7 @@ function fixture(overrides={}){
   const p=new ClockPolicy(d,{clock:()=>now,record:r=>records.push(r)});
   return {p,actions,records,config:{...config,...overrides},get w(){return w;},get n(){return n;},
     async start(){await p.start(this.config,ack);},
-    async tick(ms=0,good=false,master='001122fffe334455/01'){now+=ms;n.telemetry=good?{fresh:true,state:'slv',master,sample:{sequence:++seq,valid:true,ageMs:0}}:{fresh:false};await p.tick();},
+    async tick(ms=0,good=false,master='001122fffe334455/01'){now+=ms;n.telemetry=good?{fresh:true,state:'slv',master,sample:{sequence:++seq,valid:good!=='invalid',ageMs:0}}:{fresh:false};await p.tick();},
     failPtpStop(){failStopPtp=true;},failNtpStop(){failStopNtp=true;},failNtpStart(){failStartNtp=true;},failMonitor(){failMonitor=true;},externalW32(){w='Running';},externalPtp(){external=true;},setStatus(x){statusData=x;}
   };
 }
@@ -115,4 +115,27 @@ test('PowerShell configuration checks use only mocked registry and domain data',
   const {spawnSync}=await import('node:child_process');const {fileURLToPath}=await import('node:url');
   const r=spawnSync('powershell.exe',['-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',fileURLToPath(new URL('./windows-time-config.ps1',import.meta.url))],{encoding:'utf8',timeout:30000});
   assert.equal(r.status,0,r.stderr+' '+r.stdout);assert.match(r.stdout,/Windows Time config mock checks: PASS/);
+});
+
+test('active PTP waits for aligned delay while fresh samples continue, without restart',async()=>{
+  const f=fixture();await f.start();await qualify(f);
+  assert.equal(f.p.phase,'ptp-acquiring');
+  for(let i=0;i<30;i++)await f.tick(1000,'invalid');
+  assert.equal(f.p.phase,'ptp-acquiring');assert.equal(f.w,'Stopped');
+  assert.equal(f.actions.filter(a=>a==='ptp:start').length,1);
+  await f.tick(1000,true);assert.equal(f.p.phase,'ptp');
+  await f.tick(5000);assert.equal(f.p.phase,'probe');
+});
+test('acquisition remains bounded and loss of raw samples fails promptly',async()=>{
+  const f=fixture();await f.start();await qualify(f);
+  for(let i=0;i<60;i++)await f.tick(1000,'invalid');
+  assert.equal(f.p.phase,'probe');assert.equal(f.w,'Stopped');
+  const g=fixture();await g.start();await qualify(g);await g.tick(1000,'invalid');
+  await g.tick(5000);assert.equal(g.p.phase,'probe');
+  const h=fixture();await h.start();await qualify(h);await h.tick(20000);
+  assert.equal(h.p.phase,'probe');
+});
+test('grandmaster change interrupts active acquisition immediately',async()=>{
+  const f=fixture();await f.start();await qualify(f);await f.tick(1000,'invalid','aabbccfffe334455/01');
+  assert.equal(f.p.phase,'probe');assert.equal(f.w,'Stopped');
 });

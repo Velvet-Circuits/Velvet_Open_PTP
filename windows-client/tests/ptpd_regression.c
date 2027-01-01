@@ -1,4 +1,5 @@
 #include "ptpd.h"
+#include "e2e_time_pair.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -77,6 +78,63 @@ static void test_e2e_delay(void)
     CHECK(filter.s_exp == 5 && filter.y == 34000 && filter.nsec_prev == 34000);
 }
 
+static void test_aligned_delay(void)
+{
+    E2ePair p;
+    int64_t delay = -1;
+    e2eReset(&p);
+    /* 75 ms phase offset; slope -500 ppm makes use of latest Sync negative.
+     * Corrected forward at t3 = 74.75 ms; reverse = -74.682 ms. */
+    e2eAdd(&p, 100000000000LL, 75000000, 1000);
+    e2eRequest(&p, 65535, 100500000000LL, 1500);
+    CHECK(!e2eResponse(&p, 0, -74682000, 1501));
+    CHECK(e2eResponse(&p, 65535, -74682000, 1501));
+    CHECK(!e2eResponse(&p, 65535, -74682000, 1502));
+    CHECK(e2eTake(&p, 1501, &delay)==E2E_WAIT);
+    e2eAdd(&p, 101000000000LL, 74500000, 2000);
+    CHECK(74500000-74682000 < 0);
+    CHECK(e2eTake(&p, 2000, &delay)==E2E_ACCEPT && delay==34000);
+    CHECK(e2eTake(&p, 2000, &delay)==E2E_WAIT);
+    /* Reverse sign / opposite slew; response after both anchors. */
+    e2eReset(&p);
+    e2eAdd(&p, 100000000000LL, -75000000, 1000);
+    e2eRequest(&p, 0, 100500000000LL, 1500);
+    e2eAdd(&p, 101000000000LL, -74500000, 2000);
+    CHECK(e2eResponse(&p, 0, 74818000, 2100));
+    CHECK(e2eTake(&p, 2100, &delay)==E2E_ACCEPT && delay==34000);
+    e2eRequest(&p, 1, 100500000000LL, 2100);
+    CHECK(e2eResponse(&p, 1, 74700000, 2101));
+    CHECK(e2eTake(&p, 2101, &delay)==E2E_NEGATIVE && delay==34000);
+    e2eRequest(&p, 2, 101500000000LL, 2200);
+    CHECK(e2eResponse(&p, 2, 74818000, 2201));
+    CHECK(e2eTake(&p, 12201, &delay)==E2E_EXPIRED);
+    e2eRequest(&p, 3, 101500000000LL, 2300);
+    CHECK(e2eAdd(&p, 104000000000LL, 1000000000, 3000)==1);
+    CHECK(!e2eResponse(&p, 3, 0, 3000));
+    /* No pre-request Sync anchor. */
+    e2eReset(&p);
+    e2eRequest(&p, 4, 101000000000LL, 1000);
+    e2eAdd(&p, 102000000000LL, 75000000, 2000);
+    CHECK(e2eResponse(&p, 4, -74932000, 2001));
+    CHECK(e2eTake(&p, 2001, &delay)==E2E_INVALID);
+}
+static void test_acquisition_gate(void)
+{
+    PtpClock clock;
+    RunTimeOpts opts;
+    TimeInternal path = {0, 34000};
+    memset(&clock,0,sizeof(clock));memset(&opts,0,sizeof(opts));
+    opts.E2E_mode=TRUE;opts.noAdjust=FALSE;opts.ap=1;opts.ai=1;opts.s=6;
+    clock.offsetFromMaster.nanoseconds=-75000000;
+    updateClock(&opts,&clock); /* Any system-clock call aborts the test. */
+    CHECK(clock.observed_drift==0);
+    CHECK(commitE2ePathDelay(&clock.owd_filt,&opts,&clock,&path));
+    CHECK(clock.meanPathDelay.nanoseconds==34000);
+    path.nanoseconds=0;
+    CHECK(!commitE2ePathDelay(&clock.owd_filt,&opts,&clock,&path));
+    CHECK(clock.meanPathDelay.nanoseconds==34000);
+}
+
 int main(void)
 {
     check_division(0, -166672, 2, 0, -83336);
@@ -86,6 +144,8 @@ int main(void)
     check_division(0, 68000, 2, 0, 34000);
     check_division(0, 123, 0, 0, 123);
     test_e2e_delay();
+    test_aligned_delay();
+    test_acquisition_gate();
     if (failures) {
         fprintf(stderr, "%d regression assertion(s) failed\n", failures);
         return 1;

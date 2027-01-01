@@ -41,3 +41,8 @@ The Windows and Linux dashboards use identical history calculations and chart re
 ## Windows Time peer configuration (0.1.7)
 
 Save the trusted NTP profile, optionally test the saved peers, then choose **Configure Windows Time** and review the current and proposed peer list before confirmation. This only changes the existing manual NTP peer string, never starts a clock writer, and requires the protected machine-wide installation. The original configuration is backed up in HKLM and restored before W32Time starts on uninstall. See the [complete configuration and safety procedure](../README.md#configure-windows-time-from-the-web-ui-017-preview).
+
+
+### 0.1.8 acquisition status
+
+The dashboard displays **PTP ACQUIRING** while the active native engine waits for a valid aligned E2E path delay. The bounded acquisition window is 60 s only if fresh raw samples continue from the same grandmaster; loss of raw samples and changes of master still release the writer, and after the first qualified delay the existing 5 s watchdog applies. Large reported offsets (over 1 ms) are shown as warnings, not green. See the [native E2E notes](../README.md#e2e-recovery-and-acquisition-018-preview). Software timestamps are not hardware timestamps.

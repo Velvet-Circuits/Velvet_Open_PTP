@@ -408,7 +408,15 @@ diff --git a/Source/Applications/ptpd/src/dep/net_win32.c b/Source/Applications/
 diff --git a/Source/Applications/ptpd/src/dep/ptpd_dep.h b/Source/Applications/ptpd/src/dep/ptpd_dep.h
 --- a/Source/Applications/ptpd/src/dep/ptpd_dep.h
 +++ b/Source/Applications/ptpd/src/dep/ptpd_dep.h
-@@ -210,10 +210,14 @@
+@@ -182,6 +182,7 @@
+ void initClock(RunTimeOpts*,PtpClock*);
+ void updatePeerDelay (one_way_delay_filter*, RunTimeOpts*,PtpClock*,TimeInternal*,Boolean);
+ void updateDelay (one_way_delay_filter*, RunTimeOpts*, PtpClock*,TimeInternal*);
++Boolean commitE2ePathDelay(one_way_delay_filter*, RunTimeOpts*, PtpClock*, TimeInternal*);
+ void updateOffset(TimeInternal*,TimeInternal*,
+   offset_from_master_filter*,RunTimeOpts*,PtpClock*,TimeInternal*);
+ void updateClock(RunTimeOpts*,PtpClock*);
+@@ -210,10 +211,14 @@
  void 	adjTime(Integer32);
  #endif /* __APPLE__ */
  #if defined(__WIN32__)
@@ -426,7 +434,28 @@ diff --git a/Source/Applications/ptpd/src/dep/ptpd_dep.h b/Source/Applications/p
 diff --git a/Source/Applications/ptpd/src/dep/servo.c b/Source/Applications/ptpd/src/dep/servo.c
 --- a/Source/Applications/ptpd/src/dep/servo.c
 +++ b/Source/Applications/ptpd/src/dep/servo.c
-@@ -63,6 +63,7 @@
+@@ -37,6 +37,7 @@
+  */
+ 
+ #include "../ptpd.h"
++#include <stdint.h>
+ 
+ void 
+ initClock(RunTimeOpts * rtOpts, PtpClock * ptpClock)
+@@ -50,6 +51,12 @@
+     ptpClock->observed_drift = 0;	/* clears clock servo accumulator (the
+                      * I term) */
+     ptpClock->owd_filt.s_exp = 0;	/* clears one-way delay filter */
++#if defined(__WIN32__)
++    memset(&ptpClock->meanPathDelay, 0, sizeof(TimeInternal));
++    memset(&ptpClock->ofm_filt, 0, sizeof(ptpClock->ofm_filt));
++    memset(&ptpClock->owd_filt, 0, sizeof(ptpClock->owd_filt));
++    rtOpts->offset_first_updated = FALSE;
++#endif
+ 
+     /* level clock */
+ #if !defined(__APPLE__)
+@@ -63,6 +70,7 @@
  {
  
      TimeInternal slave_to_master_delay;
@@ -434,7 +463,16 @@ diff --git a/Source/Applications/ptpd/src/dep/servo.c b/Source/Applications/ptpd
  
      /* calc 'slave_to_master_delay' */
      subTime(&slave_to_master_delay, &ptpClock->delay_req_receive_time, 
-@@ -96,22 +97,23 @@
+@@ -87,8 +95,6 @@
+     }
+ 
+     if (rtOpts->offset_first_updated) {
+-        Integer16 s;
+-
+         /*
+          * calc 'slave_to_master_delay' (Master to Slave delay is
+          * already computed in updateOffset )
+@@ -96,46 +102,69 @@
          subTime(&ptpClock->delaySM, &ptpClock->delay_req_receive_time, 
              &ptpClock->delay_req_send_time);
  
@@ -445,35 +483,124 @@ diff --git a/Source/Applications/ptpd/src/dep/servo.c b/Source/Applications/ptpd
 -        /* Substract correctionField */
 -        subTime(&ptpClock->meanPathDelay, &ptpClock->meanPathDelay, 
 -            correctionField);
--
--        /* Compute one-way delay */
--        divTime(&ptpClock->meanPathDelay, 2);
--
--        if (ptpClock->meanPathDelay.seconds) {
--            /* cannot filter with secs, clear filter */
--            owd_filt->s_exp = owd_filt->nsec_prev = 0;
--            return;
--        }
 +        /* Compute a candidate before publishing it to the servo. */
 +        addTime(&pathDelay, &ptpClock->delaySM, &ptpClock->delayMS);
 +        subTime(&pathDelay, &pathDelay, correctionField);
-+
+ 
+-        /* Compute one-way delay */
+-        divTime(&ptpClock->meanPathDelay, 2);
 +        /* A negative E2E path delay is invalid; keep the last valid
 +         * estimate and the existing delay filter state. */
 +        if (pathDelay.seconds < 0 || pathDelay.nanoseconds < 0) {
 +            INFO("updateDelay rejected negative E2E path delay\n");
 +            return;
 +        }
-+
+ 
+-        if (ptpClock->meanPathDelay.seconds) {
+-            /* cannot filter with secs, clear filter */
+-            owd_filt->s_exp = owd_filt->nsec_prev = 0;
 +        divTime(&pathDelay, 2);
 +        if (pathDelay.seconds != 0) {
 +            INFO("updateDelay rejected E2E path delay >= 1 second\n");
-+            return;
-+        }
-+        ptpClock->meanPathDelay = pathDelay;
-         /* avoid overflowing filter */
-         s = rtOpts->s;
-         while (abs(owd_filt->y) >> (31 - s))
+             return;
+         }
+-        /* avoid overflowing filter */
+-        s = rtOpts->s;
+-        while (abs(owd_filt->y) >> (31 - s))
+-            --s;
++        commitE2ePathDelay(owd_filt, rtOpts, ptpClock, &pathDelay);
++    }
++}
+ 
+-        /* crank down filter cutoff by increasing 's_exp' */
+-        if (owd_filt->s_exp < 1)
+-            owd_filt->s_exp = 1;
+-        else if (owd_filt->s_exp < 1 << s)
+-            ++owd_filt->s_exp;
+-        else if (owd_filt->s_exp > 1 << s)
+-            owd_filt->s_exp = 1 << s;
++Boolean
++commitE2ePathDelay(one_way_delay_filter *owd_filt, RunTimeOpts *rtOpts,
++                   PtpClock *ptpClock, TimeInternal *pathDelay)
++{
++    Integer16 s;
++    if (pathDelay->seconds != 0 || pathDelay->nanoseconds <= 0 ||
++        (rtOpts->maxDelay && pathDelay->nanoseconds > rtOpts->maxDelay) ||
++        pathDelay->nanoseconds >= 1000000000) {
++        INFO("updateDelay rejected nonpositive or excessive E2E path delay\n");
++        return FALSE;
++    }
++    if (owd_filt->s_exp == 0) {
++        owd_filt->s_exp = 1;
++        owd_filt->y = owd_filt->nsec_prev = pathDelay->nanoseconds;
++        ptpClock->meanPathDelay = *pathDelay;
++        rtOpts->offset_first_updated = FALSE;
++        return TRUE;
++    }
++    ptpClock->meanPathDelay = *pathDelay;
++    /* avoid overflowing filter */
++    s = rtOpts->s;
++    while (abs(owd_filt->y) >> (31 - s))
++        --s;
+ 
+-        /* filter 'meanPathDelay' */
+-        owd_filt->y = (owd_filt->s_exp - 1) * 
+-            owd_filt->y / owd_filt->s_exp +
+-            (ptpClock->meanPathDelay.nanoseconds / 2 + 
+-             owd_filt->nsec_prev / 2) / owd_filt->s_exp;
++    /* crank down filter cutoff by increasing 's_exp' */
++    if (owd_filt->s_exp < 1)
++        owd_filt->s_exp = 1;
++    else if (owd_filt->s_exp < 1 << s)
++        ++owd_filt->s_exp;
++    else if (owd_filt->s_exp > 1 << s)
++        owd_filt->s_exp = 1 << s;
+ 
+-        owd_filt->nsec_prev = ptpClock->meanPathDelay.nanoseconds;
+-        ptpClock->meanPathDelay.nanoseconds = owd_filt->y;
++    /* filter 'meanPathDelay' */
++    owd_filt->y = (Integer32)(((int64_t)(owd_filt->s_exp - 1) *
++        owd_filt->y / owd_filt->s_exp) +
++        (ptpClock->meanPathDelay.nanoseconds / 2 + 
++         owd_filt->nsec_prev / 2) / owd_filt->s_exp);
+ 
+-        DBGV("delay filter %d, %d\n", owd_filt->y, owd_filt->s_exp);
+-    }
++    owd_filt->nsec_prev = ptpClock->meanPathDelay.nanoseconds;
++    ptpClock->meanPathDelay.nanoseconds = owd_filt->y;
++
++    DBGV("delay filter %d, %d\n", owd_filt->y, owd_filt->s_exp);
++    return TRUE;
+ }
+ 
+ 
+@@ -269,8 +298,11 @@
+         return;
+     }
+     /* filter 'offsetFromMaster' */
+-    ofm_filt->y = ptpClock->offsetFromMaster.nanoseconds / 2 + 
+-        ofm_filt->nsec_prev / 2;
++    if (!rtOpts->offset_first_updated)
++        ofm_filt->y = ptpClock->offsetFromMaster.nanoseconds;
++    else
++        ofm_filt->y = ptpClock->offsetFromMaster.nanoseconds / 2 +
++            ofm_filt->nsec_prev / 2;
+     ofm_filt->nsec_prev = ptpClock->offsetFromMaster.nanoseconds;
+     ptpClock->offsetFromMaster.nanoseconds = ofm_filt->y;
+ 
+@@ -292,6 +324,12 @@
+     TimeInternal timeTmp;
+ 
+     DBGV("updateClock\n");
++#if defined(__WIN32__)
++    /* No clock writes or integrator wind-up before a qualified E2E delay. */
++    if (rtOpts->E2E_mode && ptpClock->meanPathDelay.seconds == 0 &&
++        ptpClock->meanPathDelay.nanoseconds <= 0)
++        goto display;
++#endif
+ 
+     if (rtOpts->maxReset) { /* If maxReset is 0 then it's OFF */
+         if (ptpClock->offsetFromMaster.seconds && rtOpts->maxReset) {
 diff --git a/Source/Applications/ptpd/src/dep/startup.c b/Source/Applications/ptpd/src/dep/startup.c
 --- a/Source/Applications/ptpd/src/dep/startup.c
 +++ b/Source/Applications/ptpd/src/dep/startup.c
@@ -820,7 +947,7 @@ new file mode 100644
 diff --git a/Source/Applications/ptpd/src/protocol.c b/Source/Applications/ptpd/src/protocol.c
 --- a/Source/Applications/ptpd/src/protocol.c
 +++ b/Source/Applications/ptpd/src/protocol.c
-@@ -67,6 +67,139 @@
+@@ -67,6 +67,211 @@
  
  void addForeign(Octet*,MsgHeader*,PtpClock*);
  
@@ -831,15 +958,34 @@ diff --git a/Source/Applications/ptpd/src/protocol.c b/Source/Applications/ptpd/
 +#define RX_DIAG_PERIOD_MS 10000ULL
 +#define RX_DIAG_TRACE_CAP 128
 +#include "rx_pair_cache.h"
++#include "e2e_time_pair.h"
++static E2ePair e2ePair;
++static ULONGLONG e2eLastValid;
++
 +static RxPairCache pairCache;
 +static PortIdentity pairParent;
 +static UInteger8 pairDomain;
 +static int pairParentValid;
 +
-+static void resetRxPairs(void)
++static int64_t e2eNs(const TimeInternal *t)
++{
++    return (int64_t)t->seconds*1000000000LL+t->nanoseconds;
++}
++
++static void clearE2eDelay(PtpClock *clock)
++{
++    e2eReset(&e2ePair);
++    e2eLastValid = 0;
++    memset(&clock->meanPathDelay, 0, sizeof(TimeInternal));
++    memset(&clock->owd_filt, 0, sizeof(clock->owd_filt));
++    memset(&clock->ofm_filt, 0, sizeof(clock->ofm_filt));
++}
++
++static void resetRxPairs(PtpClock *clock)
 +{
 +    rxPairCacheReset(&pairCache);
 +    pairParentValid = 0;
++    clearE2eDelay(clock);
 +}
 +
 +/* A changed parent in the same port state also invalidates cached halves. */
@@ -850,6 +996,7 @@ diff --git a/Source/Applications/ptpd/src/protocol.c b/Source/Applications/ptpd/
 +        memcmp(pairParent.clockIdentity, clock->parentPortIdentity.clockIdentity,
 +               CLOCK_IDENTITY_LENGTH) != 0) {
 +        rxPairCacheReset(&pairCache);
++        clearE2eDelay(clock);
 +        pairParent = clock->parentPortIdentity;
 +        pairDomain = clock->domainNumber;
 +        pairParentValid = 1;
@@ -878,13 +1025,64 @@ diff --git a/Source/Applications/ptpd/src/protocol.c b/Source/Applications/ptpd/
 +    entry->detail = detail;
 +}
 +
++static void tryE2eDelay(RunTimeOpts *opts, PtpClock *clock)
++{
++    int64_t ns;
++    TimeInternal path;
++    ULONGLONG now = GetTickCount64();
++    enum E2eResult result = e2eTake(&e2ePair, now, &ns);
++    if (result == E2E_WAIT) return;
++    if (result == E2E_ACCEPT) {
++        path.seconds = 0;
++        path.nanoseconds = (Integer32)ns;
++        if (commitE2ePathDelay(&clock->owd_filt, opts, clock, &path)) {
++            e2eLastValid = now;
++            INFO("E2EDIAG aligned path delay accepted: %d ns\n", path.nanoseconds);
++        }
++    } else if (result == E2E_NEGATIVE)
++        INFO("updateDelay rejected negative or zero aligned E2E path delay\n");
++    else
++        INFO("E2EDIAG incomplete, stale or excessive E2E exchange discarded\n");
++}
++
++static void observeE2eSync(RunTimeOpts *opts, PtpClock *clock,
++                           const TimeInternal *origin, const TimeInternal *receive,
++                           const TimeInternal *correction)
++{
++    ULONGLONG now = GetTickCount64();
++    if (!opts->E2E_mode) return;
++    if (opts->maxDelay && (e2eNs(receive)-e2eNs(origin) > opts->maxDelay ||
++        e2eNs(receive)-e2eNs(origin) < -(int64_t)opts->maxDelay)) return;
++    if (e2eAdd(&e2ePair, e2eNs(receive),
++               e2eNs(receive)-e2eNs(origin)-e2eNs(correction), now)) {
++        e2eLastValid = 0;
++        memset(&clock->meanPathDelay, 0, sizeof(TimeInternal));
++        memset(&clock->owd_filt, 0, sizeof(clock->owd_filt));
++        memset(&clock->ofm_filt, 0, sizeof(clock->ofm_filt));
++        opts->offset_first_updated = FALSE;
++        INFO("E2EDIAG Sync timestamp discontinuity; reacquiring delay\n");
++    }
++    if (e2eLastValid && now-e2eLastValid > 30000ULL) {
++        e2eLastValid = 0;
++        memset(&clock->meanPathDelay, 0, sizeof(TimeInternal));
++        memset(&clock->owd_filt, 0, sizeof(clock->owd_filt));
++        opts->offset_first_updated = FALSE;
++        INFO("E2EDIAG path delay expired; awaiting fresh exchange\n");
++    }
++    tryE2eDelay(opts, clock);
++}
++
 +static void updatePairedClock(RunTimeOpts *opts, PtpClock *clock)
 +{
 +    /* A clock step invalidates pending receive timestamps, including one-step Sync. */
 +    int step = !opts->noAdjust && !opts->noResetClock && !opts->maxReset &&
-+               clock->offsetFromMaster.seconds != 0;
++               clock->offsetFromMaster.seconds != 0 &&
++               (!opts->E2E_mode || clock->meanPathDelay.nanoseconds > 0);
 +    updateClock(opts, clock);
-+    if (step) memset(pairCache.slot, 0, sizeof(pairCache.slot));
++    if (step) {
++        memset(pairCache.slot, 0, sizeof(pairCache.slot));
++        clearE2eDelay(clock);
++    }
 +}
 +
 +/* The two timestamp/correction pairs must come from the SAME sequence.
@@ -919,6 +1117,7 @@ diff --git a/Source/Applications/ptpd/src/protocol.c b/Source/Applications/ptpd/
 +    clock->recvSyncSequenceId = seq;
 +    addTime(&totalCorrection, &result.pair.followCorrection,
 +            &result.pair.syncCorrection);
++    observeE2eSync(opts, clock, &result.pair.followOrigin, &clock->sync_receive_time, &totalCorrection);
 +    updateOffset(&result.pair.followOrigin, &clock->sync_receive_time,
 +                 &clock->ofm_filt, opts, clock, &totalCorrection);
 +    updatePairedClock(opts, clock);
@@ -960,7 +1159,7 @@ diff --git a/Source/Applications/ptpd/src/protocol.c b/Source/Applications/ptpd/
  /* loop forever. doState() has a switch for the actions and events to be
     checked for 'port_state'. the actions and events may or may not change
     'port_state' by calling toState(), but once they are done we loop around
-@@ -87,6 +220,22 @@
+@@ -87,6 +292,22 @@
          else if(!doInit(rtOpts, ptpClock))
              return;
          
@@ -983,17 +1182,17 @@ diff --git a/Source/Applications/ptpd/src/protocol.c b/Source/Applications/ptpd/
          if(ptpClock->message_activity)
              DBGV("activity\n");
          /* else */
-@@ -101,6 +250,9 @@
+@@ -101,6 +322,9 @@
      
      ptpClock->message_activity = TRUE;
      
 +#if defined(__WIN32__)
-+    resetRxPairs();
++    resetRxPairs(ptpClock);
 +#endif
      /* leaving state tasks */
      switch(ptpClock->portState)
      {
-@@ -165,6 +317,9 @@
+@@ -165,6 +389,9 @@
                 (pow(2,ptpClock->logAnnounceInterval)), 
                 ptpClock->itimer);
          ptpClock->portState = PTP_LISTENING;
@@ -1003,21 +1202,22 @@ diff --git a/Source/Applications/ptpd/src/protocol.c b/Source/Applications/ptpd/
          break;
  
      case PTP_MASTER:
-@@ -249,6 +404,13 @@
+@@ -249,7 +476,14 @@
      /* initialize networking */
      netShutdown(&ptpClock->netPath);
      if(!netInit(&ptpClock->netPath, rtOpts, ptpClock)) {
 +#if defined(__WIN32__)
-+        if (rtOpts->ifaceName[0]) {
+         if (rtOpts->ifaceName[0]) {
 +            ERROR("Network initialization failed; retrying in 2 s\n");
 +            Sleep(2000);
 +            return TRUE; /* remain INITIALIZING and retry, not exit */
 +        }
 +#endif
-         if (rtOpts->ifaceName[0]) {
++        if (rtOpts->ifaceName[0]) {
              ERROR("failed to initialize network\n");
              toState(PTP_FAULTY, rtOpts, ptpClock);
-@@ -258,6 +420,14 @@
+         }
+@@ -258,6 +492,14 @@
      }
      
      /* initialize other stuff */
@@ -1032,7 +1232,7 @@ diff --git a/Source/Applications/ptpd/src/protocol.c b/Source/Applications/ptpd/
      initData(rtOpts, ptpClock);
      initTimer();
      initClock(rtOpts, ptpClock);
-@@ -290,6 +460,11 @@
+@@ -290,6 +532,11 @@
              DBGV("event STATE_DECISION_EVENT\n");
              ptpClock->record_update = FALSE;
              state = bmc(ptpClock->foreign, rtOpts, ptpClock);
@@ -1044,7 +1244,7 @@ diff --git a/Source/Applications/ptpd/src/protocol.c b/Source/Applications/ptpd/
              if(state != ptpClock->portState)
                  toState(state, rtOpts, ptpClock);
          }
-@@ -314,6 +489,10 @@
+@@ -314,6 +561,10 @@
      case PTP_SLAVE:
          
          handle(rtOpts, ptpClock);
@@ -1055,7 +1255,7 @@ diff --git a/Source/Applications/ptpd/src/protocol.c b/Source/Applications/ptpd/
          
          if(timerExpired(ANNOUNCE_RECEIPT_TIMER, ptpClock->itimer))  
          {
-@@ -389,6 +568,9 @@
+@@ -389,6 +640,9 @@
      ssize_t length;
      Boolean isFromSelf;
      TimeInternal time = { 0, 0 };
@@ -1065,7 +1265,7 @@ diff --git a/Source/Applications/ptpd/src/protocol.c b/Source/Applications/ptpd/
    
      if(!ptpClock->message_activity)	{
          ret = netSelect(0, &ptpClock->netPath);
-@@ -412,6 +594,9 @@
+@@ -412,6 +666,9 @@
          toState(PTP_FAULTY, rtOpts, ptpClock);
          return;
      } else if(!length) {
@@ -1075,7 +1275,7 @@ diff --git a/Source/Applications/ptpd/src/protocol.c b/Source/Applications/ptpd/
          length = netRecvGeneral(ptpClock->msgIbuf, &time,
                      &ptpClock->netPath);
          if(length < 0) {
-@@ -423,6 +608,9 @@
+@@ -423,6 +680,9 @@
      }
    
      ptpClock->message_activity = TRUE;
@@ -1085,7 +1285,7 @@ diff --git a/Source/Applications/ptpd/src/protocol.c b/Source/Applications/ptpd/
  
      if(length < HEADER_LENGTH) {
          ERROR("message shorter than header length\n");
-@@ -433,12 +621,18 @@
+@@ -433,12 +693,18 @@
      msgUnpackHeader(ptpClock->msgIbuf, &ptpClock->msgTmpHeader);
  
      if(ptpClock->msgTmpHeader.versionPTP != ptpClock->versionNumber) {
@@ -1104,7 +1304,7 @@ diff --git a/Source/Applications/ptpd/src/protocol.c b/Source/Applications/ptpd/
          DBGV("ignore message from domainNumber %d\n", 
               ptpClock->msgTmpHeader.domainNumber);
          return;
-@@ -462,10 +656,18 @@
+@@ -462,10 +728,18 @@
                     length, isFromSelf, rtOpts, ptpClock);
          break;
      case SYNC:
@@ -1123,7 +1323,7 @@ diff --git a/Source/Applications/ptpd/src/protocol.c b/Source/Applications/ptpd/
          handleFollowUp(&ptpClock->msgTmpHeader, ptpClock->msgIbuf, 
                     length, isFromSelf, rtOpts, ptpClock);
          break;
-@@ -639,6 +841,30 @@
+@@ -639,6 +913,30 @@
               header->sourcePortIdentity.portNumber);
          
          if (isFromCurrentParent) {
@@ -1154,7 +1354,14 @@ diff --git a/Source/Applications/ptpd/src/protocol.c b/Source/Applications/ptpd/
              ptpClock->sync_receive_time.seconds = time->seconds;
              ptpClock->sync_receive_time.nanoseconds = 
                  time->nanoseconds;
-@@ -676,7 +902,13 @@
+@@ -672,11 +970,20 @@
+                 ptpClock->waitingForFollow = FALSE;
+                 toInternalTime(&OriginTimestamp,
+                            &ptpClock->msgTmp.sync.originTimestamp);
++#if defined(__WIN32__)
++                observeE2eSync(rtOpts, ptpClock, &OriginTimestamp, &ptpClock->sync_receive_time, &correctionField);
++#endif
+                 updateOffset(&OriginTimestamp,
                           &ptpClock->sync_receive_time,
                           &ptpClock->ofm_filt,rtOpts,
                           ptpClock,&correctionField);
@@ -1168,7 +1375,7 @@ diff --git a/Source/Applications/ptpd/src/protocol.c b/Source/Applications/ptpd/
                  break;
              }
          }
-@@ -741,6 +973,14 @@
+@@ -741,6 +1048,14 @@
               header->sourcePortIdentity.portNumber);
          
          if (isFromCurrentParent) {
@@ -1183,7 +1390,7 @@ diff --git a/Source/Applications/ptpd/src/protocol.c b/Source/Applications/ptpd/
              if (ptpClock->waitingForFollow)	{
                  if ((ptpClock->recvSyncSequenceId == 
                       header->sequenceId)) {
-@@ -759,12 +999,15 @@
+@@ -759,12 +1074,15 @@
                               &correctionField);
                      updateClock(rtOpts,ptpClock);
                      break;	 		
@@ -1201,6 +1408,77 @@ diff --git a/Source/Applications/ptpd/src/protocol.c b/Source/Applications/ptpd/
          } else 
              DBGV("Follow up message is not from current parent \n");
  
+@@ -804,6 +1122,7 @@
+ 
+         case PTP_SLAVE:
+             if (isFromSelf)	{
++#if !defined(__WIN32__)
+                 /* 
+                  * Get sending timestamp from IP stack
+                  * with So_TIMESTAMP
+@@ -817,6 +1136,7 @@
+                 addTime(&ptpClock->delay_req_send_time,
+                     &ptpClock->delay_req_send_time,
+                     &rtOpts->outboundLatency);
++#endif /* Windows uses the application pre-send timestamp, not loopback RX. */
+                 break;
+             }
+             break;
+@@ -877,7 +1197,7 @@
+             if ((memcmp(ptpClock->portIdentity.clockIdentity,
+                     ptpClock->msgTmp.resp.requestingPortIdentity.clockIdentity,
+                     CLOCK_IDENTITY_LENGTH) == 0) &&
+-                ((ptpClock->sentDelayReqSequenceId - 1)== 
++                ((UInteger16)(ptpClock->sentDelayReqSequenceId - 1)== 
+                  header->sequenceId) &&
+                 (ptpClock->portIdentity.portNumber == 
+                  ptpClock->msgTmp.resp.requestingPortIdentity.portNumber)
+@@ -892,8 +1212,21 @@
+                 integer64_to_internalTime(
+                     header->correctionfield,
+                     &correctionField);
++#if defined(__WIN32__)
++                selectPairParent(ptpClock);
++                if ((!rtOpts->maxDelay ||
++                     (e2eNs(&requestReceiptTimestamp)-e2eNs(&ptpClock->delay_req_send_time) <= rtOpts->maxDelay &&
++                      e2eNs(&requestReceiptTimestamp)-e2eNs(&ptpClock->delay_req_send_time) >= -(int64_t)rtOpts->maxDelay)) &&
++                    e2eResponse(&e2ePair, header->sequenceId,
++                        e2eNs(&requestReceiptTimestamp)-e2eNs(&ptpClock->delay_req_send_time)-
++                        e2eNs(&correctionField), GetTickCount64())) {
++                    subTime(&ptpClock->delaySM, &requestReceiptTimestamp, &ptpClock->delay_req_send_time);
++                    tryE2eDelay(rtOpts, ptpClock);
++                }
++#else
+                 updateDelay(&ptpClock->owd_filt,
+                         rtOpts,ptpClock, &correctionField);
++#endif
+ 
+                 ptpClock->logMinDelayReqInterval = 
+                     header->logMessageInterval;
+@@ -1271,6 +1604,12 @@
+     fromInternalTime(&internalTime,&originTimestamp);
+ 
+     msgPackDelayReq(ptpClock->msgObuf,&originTimestamp,ptpClock);
++#if defined(__WIN32__)
++    /* Timestamp immediately before Winsock send, not its later loopback receive. */
++    selectPairParent(ptpClock);
++    getTime(&internalTime);
++    addTime(&ptpClock->delay_req_send_time, &internalTime, &rtOpts->outboundLatency);
++#endif
+ 
+     if (netSendEvent(ptpClock->msgObuf,DELAY_REQ_LENGTH,
+               &ptpClock->netPath) <= 0) {
+@@ -1278,6 +1617,10 @@
+         DBGV("delayReq message can't be sent -> FAULTY state \n");
+     } else {
+         DBGV("DelayReq MSG sent ! \n");
++#if defined(__WIN32__)
++        e2eRequest(&e2ePair, ptpClock->sentDelayReqSequenceId,
++                   e2eNs(&ptpClock->delay_req_send_time), GetTickCount64());
++#endif
+         ptpClock->sentDelayReqSequenceId++;
+     }
+ }
 diff --git a/Source/Applications/ptpd/src/ptpd.c b/Source/Applications/ptpd/src/ptpd.c
 --- a/Source/Applications/ptpd/src/ptpd.c
 +++ b/Source/Applications/ptpd/src/ptpd.c
@@ -1359,5 +1637,97 @@ new file mode 100644
 +    /* Never apply an older pair after a newer completed update. */
 +    result.superseded = rxPairCommit(cache, seq);
 +    return result;
++}
++#endif
+diff --git a/Source/Applications/ptpd/src/e2e_time_pair.h b/Source/Applications/ptpd/src/e2e_time_pair.h
+new file mode 100644
+--- /dev/null
++++ b/Source/Applications/ptpd/src/e2e_time_pair.h
+@@ -0,0 +1,87 @@
++/* SPDX-License-Identifier: BSD-2-Clause
++ * Align corrected forward and reverse legs at the same local time.
++ * Software timestamping cannot remove unknown NIC/OS queue latency.
++ */
++#ifndef VELVET_E2E_TIME_PAIR_H
++#define VELVET_E2E_TIME_PAIR_H
++#include <stdint.h>
++#include <string.h>
++#define E2E_ANCHORS 8
++#define E2E_BRACKET_MS 10000ULL
++#define E2E_BRACKET_NS 10000000000LL
++#define E2E_MAX_PHASE_CHANGE_NS 20000000LL
++#define E2E_REQUEST_MS 10000ULL
++#define E2E_MAX_LEG_NS 4000000000000000000LL
++typedef struct { int64_t local, forward; uint64_t seen; } E2eAnchor;
++typedef struct {
++    E2eAnchor a[E2E_ANCHORS];
++    unsigned count;
++    int active, response;
++    uint16_t seq;
++    int64_t tx, reverse;
++    uint64_t sent;
++} E2ePair;
++enum E2eResult { E2E_WAIT, E2E_ACCEPT, E2E_NEGATIVE, E2E_INVALID, E2E_EXPIRED };
++static void e2eReset(E2ePair *p) { memset(p, 0, sizeof(*p)); }
++/* Return 1 if discontinuity invalidated the previous epoch. */
++static int e2eAdd(E2ePair *p, int64_t local, int64_t forward, uint64_t now)
++{
++    int reset = 0;
++    if (forward < -E2E_MAX_LEG_NS || forward > E2E_MAX_LEG_NS) {
++        e2eReset(p); return 1;
++    }
++    if (p->count) {
++        E2eAnchor *last = &p->a[p->count-1];
++        int64_t dt = local - last->local;
++        int64_t phase = forward - last->forward;
++        if (dt <= 0 || dt > E2E_BRACKET_NS ||
++            phase < -E2E_MAX_PHASE_CHANGE_NS || phase > E2E_MAX_PHASE_CHANGE_NS ||
++            now - last->seen > E2E_BRACKET_MS) {
++            e2eReset(p); reset = 1;
++        }
++    }
++    if (p->count == E2E_ANCHORS) {
++        memmove(p->a, p->a+1, (E2E_ANCHORS-1)*sizeof(p->a[0]));
++        --p->count;
++    }
++    p->a[p->count].local = local;
++    p->a[p->count].forward = forward;
++    p->a[p->count++].seen = now;
++    return reset;
++}
++static void e2eRequest(E2ePair *p, uint16_t seq, int64_t tx, uint64_t now)
++{
++    p->seq = seq; p->tx = tx; p->sent = now; p->active = 1; p->response = 0;
++}
++static int e2eResponse(E2ePair *p, uint16_t seq, int64_t reverse, uint64_t now)
++{
++    if (!p->active || p->response || p->seq != seq ||
++        now - p->sent > E2E_REQUEST_MS ||
++        reverse < -E2E_MAX_LEG_NS || reverse > E2E_MAX_LEG_NS) return 0;
++    p->reverse = reverse; p->response = 1; return 1;
++}
++static enum E2eResult e2eTake(E2ePair *p, uint64_t now, int64_t *ns)
++{
++    unsigned i;
++    if (!p->active) return E2E_WAIT;
++    if (now - p->sent > E2E_REQUEST_MS) { p->active = 0; return E2E_EXPIRED; }
++    if (!p->response) return E2E_WAIT;
++    if (p->count && p->a[0].local > p->tx) { p->active = 0; return E2E_INVALID; }
++    for (i=1; i<p->count; ++i) {
++        E2eAnchor *a = &p->a[i-1], *b = &p->a[i];
++        if (a->local <= p->tx && p->tx <= b->local) {
++            /* Bounded span and phase change ensure this product fits int64. */
++            int64_t forward = a->forward +
++                (b->forward-a->forward)*(p->tx-a->local)/(b->local-a->local);
++            int64_t combined = forward + p->reverse;
++            p->active = 0;
++            if (now-a->seen > 2*E2E_BRACKET_MS) return E2E_EXPIRED;
++            if (combined <= 1) return E2E_NEGATIVE;
++            if (combined >= 2000000000LL) return E2E_INVALID;
++            *ns = combined/2;
++            return E2E_ACCEPT;
++        }
++    }
++    return E2E_WAIT;
 +}
 +#endif

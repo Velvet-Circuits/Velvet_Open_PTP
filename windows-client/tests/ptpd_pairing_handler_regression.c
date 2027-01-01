@@ -186,6 +186,7 @@ static int stepInvalidates(void)
 {
     session();
     SYNC(20,101,11); SYNC(21,201,21);
+    test_clock.meanPathDelay.nanoseconds = 34000;
     rtOpts.noAdjust = FALSE; stepOffset = 1;
     FOLLOW(20,102,12);
     CHECK(updates==1);
@@ -196,6 +197,7 @@ static int stepInvalidates(void)
     CHECK(updates==2);
     /* Also invalidate pending receive timestamps when a one-step sync steps time. */
     session(); SYNC(31,301,31);
+    test_clock.meanPathDelay.nanoseconds = 34000;
     rtOpts.noAdjust = FALSE; stepOffset = 1; ONE(30,201,21);
     CHECK(updates==1); stepOffset=0; rtOpts.noAdjust=TRUE;
     FOLLOW(31,302,32); CHECK(updates==1);
