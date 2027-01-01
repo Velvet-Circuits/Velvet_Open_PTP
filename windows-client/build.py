@@ -11,7 +11,7 @@ import zipfile
 
 HERE = Path(__file__).resolve().parent
 REL = Path('Source/Applications/ptpd/src')
-VERSION = '0.1.10-preview'
+VERSION = '0.1.11-preview'
 ENGINE_FILES = ('arith.c', 'bmc.c', 'dep/freegetopt/getopt.c', 'dep/msg.c',
                 'dep/net.c', 'dep/net_win32.c', 'dep/servo.c', 'dep/startup.c',
                 'dep/sys.c', 'dep/sys_win32.c', 'dep/timer.c', 'display.c',
@@ -124,8 +124,8 @@ def build_arch(work, target, manifest, arch):
         web = HERE/'web'
         for name in ('package.json','README.md','server.mjs','manager.mjs','telemetry.mjs','history.mjs','clock-policy.mjs','ntp-probe.mjs',
                      'Inspect-Windows.ps1','Manage-WindowsTime.ps1','Run-Engine.ps1','EngineSupervisor.cs',
-                     'public/index.html','public/style.css','public/app.js','public/history-view.mjs',
-                     'test/management.test.mjs','test/clock-policy.test.mjs','test/windows-time-config.ps1','test/windows-time-peers.ps1','test/windows-time-peers.test.mjs','test/history.test.mjs','test/history-view.test.mjs','test/native-supervisor.test.mjs','test/native-supervisor.ps1'):
+                     'public/index.html','public/style.css','public/app.js','public/history-view.mjs','public/overview.mjs',
+                     'test/management.test.mjs','test/clock-policy.test.mjs','test/windows-time-config.ps1','test/windows-time-peers.ps1','test/windows-time-peers.test.mjs','test/history.test.mjs','test/history-view.test.mjs','test/overview.test.mjs','test/native-supervisor.test.mjs','test/native-supervisor.ps1'):
             z.write(web/name,'web/'+name)
         for path, dest in LICENSE_FILES.items(): z.write(target/path,'licenses/'+dest)
         z.writestr('SHA256.txt',digest+'  ptpd.exe\n')

@@ -6,14 +6,14 @@
 </head>
 <body>
  <aside><a class="brand" href="#overview"><span class="mark" aria-hidden="true">V</span><span>Velvet Open PTP<small>WINDOWS CLIENT</small></span></a>
-<nav aria-label="Dashboard sections"><a href="#overview">Overview</a><a href="#historyPanel">History</a><a href="#configuration">Configuration</a><a href="#management">Managed client</a><a href="#clock">PTP clock</a><a href="#hardware">Network hardware</a><a href="#diagnostics">Diagnostics</a><a href="#logs">Logs</a></nav><div class="foot">MIT · Development preview 0.1.10</div></aside>
+<nav aria-label="Dashboard sections"><a href="#overview">Overview</a><a href="#historyPanel">History</a><a href="#configuration">Configuration</a><a href="#management">Managed client</a><a href="#clock">PTP clock</a><a href="#hardware">Network hardware</a><a href="#diagnostics">Diagnostics</a><a href="#logs">Logs</a></nav><div class="foot">MIT · Development preview 0.1.11</div></aside>
  <main>
   <header id="overview"><div><h1>Synchronization</h1><p id="sample-status" aria-live="polite">Connecting to the local management server…</p></div><div class="source-header"><strong class="pill" id="clock-source">No managed clock writer</strong><strong class="pill" id="overall">CONNECTING</strong></div></header>
   <section class="metrics" aria-label="Key metrics">
-   <article class="card metric"><h2>PTP offset from master</h2><strong id="metric-offset">—</strong><small id="offset-note">Awaiting valid PTP sample</small></article>
-   <article class="card metric"><h2>Mean path delay</h2><strong id="metric-delay">—</strong><small>Filtered E2E estimate</small></article>
-   <article class="card metric"><h2>Servo drift</h2><strong id="metric-drift">—</strong><small>Engine-reported correction</small></article>
-   <article class="card metric"><h2>Engine uptime</h2><strong id="metric-uptime">—</strong><small id="metric-mode">No managed engine</small></article>
+   <article class="card metric"><h2>System → Grandmaster offset</h2><strong id="metric-offset">—</strong><small id="offset-note">Awaiting valid PTP sample</small></article>
+   <article class="card metric"><h2>P95 absolute offset</h2><strong id="metric-p95">—</strong><small id="p95-note">Awaiting valid PTP samples</small></article>
+   <article class="card metric"><h2>Mean path delay</h2><strong id="metric-delay">—</strong><small>PTP reported · E2E</small></article>
+   <article class="card metric"><h2>PTP domain</h2><strong id="metric-domain">—</strong><small id="metric-port">Port: —</small></article>
   </section>
   <section class="panel chart" id="historyPanel"><div class="heading history-heading"><h2>Clock offset history</h2><div class="history-controls"><label>Time range<select id="historyRange"><option value="10">10 minutes</option><option value="20">20 minutes</option><option value="60">1 hour</option><option value="720">12 hours</option><option value="1440">24 hours</option><option value="10080">7 days</option></select></label>
 <label>Offset scale<select id="offsetScale"><option value="auto">Auto</option><option value="10000">±10 µs</option><option value="50000">±50 µs</option><option value="100000">±100 µs</option><option value="500000" selected>±500 µs</option><option value="1000000">±1 ms</option></select></label>
@@ -22,9 +22,8 @@
 <p id="historyInfo" class="muted" role="status">Loading history…</p><p id="archive-status" class="muted"></p>
 <div class="history-plot"><h3>PTP clock offset</h3><p class="muted">System-clock estimate · software timestamping</p><canvas id="offset-chart" height="210" aria-label="PTP clock offset in microseconds"></canvas><div class="precision-legend"><span class="ptp-legend">● Measured samples / bucket extrema (µs)</span><span class="trend-legend">━ 60 s signed median</span><span class="tolerance-legend">▰ Selected tolerance</span></div><p id="ptpScaleNote" class="muted scale-note" role="status"></p><div id="ptpStats" class="precision-summary">—</div></div>
 <div class="history-plot"><h3>Mean path delay</h3><p class="muted">Filtered or engine-reported E2E estimate · automatic scale</p><canvas id="delay-chart" height="210" aria-label="Mean path delay in microseconds"></canvas><div class="precision-legend"><span class="delay-legend">● Path delay (µs)</span></div><div id="delayStats" class="precision-summary">—</div></div>
-<p class="muted">Servo drift: <span id="driftStats">—</span></p>
 <div class="history-plot"><h3>NTP phase offset (Windows Time)</h3><p class="muted">Reported NTP estimate · not a PTP offset</p><canvas id="ntp-chart" height="210" aria-label="NTP phase offset (Windows Time) in microseconds"></canvas><div class="precision-legend"><span class="ntp-legend">● Measured samples / bucket extrema (µs)</span><span class="trend-legend">━ 60 s signed median</span><span class="tolerance-legend">▰ Selected tolerance</span></div><p id="ntpScaleNote" class="muted scale-note" role="status"></p><div id="ntpStats" class="precision-summary">—</div></div>
-<p class="muted precision-disclaimer">Tolerance is a visualization target, not a synchronization guarantee. Statistics use all valid original samples in this interval; the median is a display-only trend and requires 60 s of continuous observations. The recent excursions table retains the 10 µs PTP / system event threshold. CSV is unchanged.</p>
+<p class="muted precision-disclaimer">Tolerance is a visualization target, not a synchronization guarantee. The overview quality indicator evaluates the latest fresh PTP offset; the P95 card shows a separate trailing 60 s estimate. Statistics use all valid original samples in this interval; the median is a display-only trend and requires 60 s of continuous observations. The recent excursions table retains the 10 µs PTP / system event threshold. CSV is unchanged.</p>
 <h3>Recent events and excursions</h3><div class="history-table-wrap"><table class="history-table"><thead><tr><th>Time</th><th>Event</th><th>Value</th></tr></thead><tbody id="historyEvents"><tr><td colspan="3">Loading…</td></tr></tbody></table></div></section>
   <section class="panel" id="clock"><div class="heading"><h2>PTP clock</h2><span class="pill" id="clock-state">STOPPED</span></div><div class="split">
    <article class="card"><h3>Synchronization dataset</h3><dl class="fields" id="ptp-fields"></dl></article>
@@ -53,7 +52,7 @@
   <section class="panel" id="diagnostics"><h2>Diagnostics</h2><div class="split">
    <article class="card"><h3>Packet reception · last diagnostic interval</h3><dl id="rx-fields" class="fields"></dl></article>
    <article class="card"><h3>Recovery and delay validation</h3><dl id="recovery-fields" class="fields"></dl><p class="muted form-note">Negative or invalid E2E candidates are rejected by the engine; counts alone do not prove packet loss.</p></article>
-  </div><article class="card wide"><h3>Read-only timestamp capability report</h3><pre id="caps" class="log-view short">No capability report yet.</pre></article></section>
+  </div><article class="card wide"><h3>Clock servo diagnostics</h3><dl class="fields" id="servo-fields"></dl><p class="muted form-note">Engine-reported frequency correction is not an accumulated offset or an independent accuracy measurement.</p></article><article class="card wide"><h3>Read-only timestamp capability report</h3><pre id="caps" class="log-view short">No capability report yet.</pre></article></section>
   <section class="panel" id="logs"><div class="heading"><h2>Logs</h2><button id="download" type="button" disabled>Download full run log</button></div><article class="card"><div class="heading"><h3 id="log-name">No run log</h3><span class="units">Last 300 lines</span></div><pre id="log-lines" class="log-view" tabindex="0">Waiting for engine output…</pre></article></section>
   
  </main>

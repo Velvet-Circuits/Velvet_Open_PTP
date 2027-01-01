@@ -50,7 +50,7 @@ export class ClockPolicy {
     this.d=driver;this.now=clock;this.record=record;this.phase='stopped';this.writer='none';this.config=null;this.busy=null;this.cancel=false;this.ownedNtp=false;this.ntp=null;this.message='No automatic clock policy';this.lastNtpQuery=null;this.candidate=null;this.lastGood=null;this.activeMaster=null;this.ntpUnreadableSince=null;this.lastRetry=null;this.ntpSampleAt=null;
   }
   get active(){return this.phase!=='stopped';}
-  snapshot(){return {phase:this.phase,writer:this.writer,active:this.active,message:this.message,config:this.config,ntp:this.ntp&&this.ntpSampleAt!==null&&this.now()-this.ntpSampleAt>15000?{...this.ntp,valid:false,offsetNs:null,status:'NTP TELEMETRY STALE'}:this.ntp,
+  snapshot(){return {phase:this.phase,writer:this.writer,active:this.active,recoveryRequired:this.recoveryRequired===true,message:this.message,config:this.config,ntp:this.ntp&&this.ntpSampleAt!==null&&this.now()-this.ntpSampleAt>15000?{...this.ntp,valid:false,offsetNs:null,status:'NTP TELEMETRY STALE'}:this.ntp,
     candidateMaster:this.candidate?.master??null,candidateSeconds:this.candidate?Math.floor((this.now()-this.candidate.since)/1000):0,
     lossSeconds:this.lossSince==null?null:Math.floor((this.now()-this.lossSince)/1000),uptimeMs:this.active&&this.startedAt!=null?Math.round(this.now()-this.startedAt):null};}
   event(event,detail){this.record({kind:'event',event,detail,session:this.id,monotonicSec:(this.now()-this.startedAt)/1000},this.config);}
