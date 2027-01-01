@@ -8,7 +8,7 @@ import {collect,discoverInterfaces} from './monitor.mjs';
 import {defaults,renderProfile} from './model.mjs';
 import {managementAvailable,adminRequest,getManagedProfile,managedSnapshot} from './admin.mjs';
 import {historyDirectory,rangeFor,readHistory,summarizeHistory,csvHeader,csvRow} from './history.mjs';
-const assets={'/':['index.html','text/html'], '/app.js':['app.js','text/javascript'], '/style.css':['style.css','text/css']};
+const assets={'/':['index.html','text/html'], '/app.js':['app.js','text/javascript'], '/history-view.mjs':['history-view.mjs','text/javascript'], '/style.css':['style.css','text/css']};
 export function createServer({settings={domain:10,mode:'hardware'},collectFn=collect,discoverFn=discoverInterfaces,pollMs=1000,adminFn=adminRequest,managedProfileFn=getManagedProfile,managedCollectFn=managedSnapshot,adminAvailableFn=managementAvailable,historyDir=historyDirectory}={}){
   let snapshot=null,history=[],error=null,closed=false,timer;
   let liveSettings=settings,lastSample=null,profileKey='';
@@ -44,7 +44,7 @@ export function createServer({settings={domain:10,mode:'hardware'},collectFn=col
         return json(200,{config:renderProfile(JSON.parse(body))});
       }
       if(req.method!=='GET')return json(405,{error:'Method not allowed'});
-      if(path==='/api/status')return json(200,{version:'0.2.5',settings:liveSettings,snapshot,error,pollMs});
+      if(path==='/api/status')return json(200,{version:'0.2.8',settings:liveSettings,snapshot,error,pollMs});
       if(path==='/api/history'){
         const range=rangeFor(url.searchParams.get('minutes'));
         return json(200,{...await summarizeHistory(records(range),range),persistent:!!liveSettings.managed});
