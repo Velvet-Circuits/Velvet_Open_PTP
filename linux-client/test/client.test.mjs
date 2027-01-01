@@ -60,7 +60,7 @@ test('local dashboard and validation API using synthetic fixture', async()=>{
  const server=createServer({collectFn:async()=>snapshot,discoverFn:async()=>[],managedProfileFn:async()=>null,pollMs:50000,adminAvailableFn:async()=>true,adminFn:async(token,action,data)=>({code:200,data:{action,data}})});
  server.listen(0,'127.0.0.1');await once(server,'listening');const addr='http://127.0.0.1:'+server.address().port;
  try{
-  const page=await fetch(addr);assert.equal(page.status,200);assert.match(await page.text(),/Linux Client/);
+  const page=await fetch(addr);assert.equal(page.status,200);assert.match(await page.text(),/Linux Client/);assert.equal((await fetch(addr+'/history-view.mjs')).status,200);
   const status=await (await fetch(addr+'/api/status')).json();assert.equal(status.snapshot.ptp.offsetNs,-840);
   const csv=await (await fetch(addr+'/api/history.csv')).text();assert.match(csv,/-840/);
   const post=body=>fetch(addr+'/api/profile/preview',{method:'POST',headers:{origin:addr,'content-type':'application/json'},body:JSON.stringify(body)});

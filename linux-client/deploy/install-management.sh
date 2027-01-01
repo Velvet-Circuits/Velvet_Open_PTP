@@ -29,7 +29,7 @@ for file in managed.py telemetry.py fallback.py server.mjs monitor.mjs model.mjs
   [[ ! -L "$dest/$file" ]] || die "Unexpected symlink: $dest/$file"
   install -o root -g root -m 0644 "$src/$file" "$dest/$file"
 done
-for file in index.html app.js style.css; do
+for file in index.html app.js style.css history-view.mjs; do
   [[ ! -L "$dest/public/$file" ]] || die "Unexpected symlink: $dest/public/$file"
   install -o root -g root -m 0644 "$src/public/$file" "$dest/public/$file"
 done

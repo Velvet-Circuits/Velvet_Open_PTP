@@ -1,4 +1,4 @@
-# Velvet Open PTP Linux Client — v0.2.7 managed development preview
+# Velvet Open PTP Linux Client — v0.2.8 managed development preview
 
 MIT-licensed client dashboard and configuration generator for LinuxPTP. Target: Ubuntu 24.04 and 26.04, initially a single-interface ordinary clock. LinuxPTP and ethtool are separate system dependencies; they are not redistributed. The client can work independently of the Grandmaster and Windows component.
 
@@ -161,3 +161,7 @@ If Chrony is already installed the installer preserves its distribution configur
 Test off-air on Ubuntu before enabling boot startup. First validate NTP-only against a trusted server; inspect the dashboard for the selected server, stratum and synchronized status. Stop the client, apply PTP preferred, start with PTP available and verify a single `phc2sys` writer. Remove only the Grandmaster reference (do not disrupt remote network connectivity); confirm phc2sys exits, wait the loss timer, then confirm one Chrony writer and a verified NTP source. Restore the GM, wait the recovery timer, confirm the Chrony process exits before phc2sys starts. Verify PTP-only regression and unavailable NTP/GM behavior. Inspect `journalctl -u velvet-ptp-client.service` and the archived `clock_writer_*`, `grandmaster_*`, `ntp_source_state_changed` events; do not enable boot startup until actual hardware validation passes.
 
 See the LinuxPTP manuals: https://www.linuxptp.org/documentation/ptp4l/ , https://www.linuxptp.org/documentation/pmc/ and https://www.linuxptp.org/documentation/phc2sys/ .
+
+## Comparable synchronization charts
+
+The Windows and Linux dashboards use identical history calculations and chart rendering. The default symmetric offset axis is ±500 µs; choose Auto or ±10/50/100/500/1000 µs to compare machines on the same scale. The selectable tolerance (default ±10 µs) is independent of the scale. Clipped extrema have boundary markers and a count; all original valid samples remain in statistics and CSV export. Median absolute offset, RMS, nearest-rank P95/P99 absolute offset, peak absolute offset, signed mean and percentage within tolerance use all valid samples in the selected interval, before downsampling. The optional trailing 60 s signed median is display-only, resets on invalid data, a session/master/segment change, reversed time or a gap over 15 s, and requires a full observed window. PTP, NTP and (Linux when available) system-clock servo estimates are graphed and measured separately; mean path delay retains its own scale. These are client-reported estimates, not independent measurements of absolute clock accuracy. No servo, packet handling, clock-control policy or archive format has changed.

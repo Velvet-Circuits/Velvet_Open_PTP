@@ -1,41 +1,26 @@
 // SPDX-License-Identifier: MIT
+import {drawHistoryChart,renderQualitySummary,scaleText,DEFAULT_TOLERANCE_NS} from './history-view.mjs';
 const $=id=>document.getElementById(id);
 const show=(id,v)=>$(id).textContent=v??'—';
 const micro=n=>Number.isFinite(n)?(n/1000).toFixed(3)+' µs':'—';
 const fetchJson=async(path,options)=>{const r=await fetch(path,options);const j=await r.json();if(!r.ok)throw Error(j.error??'Request failed');return j;};
 let historyData=null,interfaces=[],generated=null,historyTimer,historyRequest=0;
-function chart(){
-  const c=$('history'),r=c.getBoundingClientRect(),dpr=window.devicePixelRatio||1;
-  c.width=Math.round(r.width*dpr);c.height=Math.round(r.height*dpr);const ctx=c.getContext('2d');ctx.scale(dpr,dpr);
-  const w=r.width,h=r.height, left=67,right=w-12,top=15,bottom=h-23;
-  if(right<=left)return;
-  const series=[['ptp','#57d6a0'],['system','#b7a3ff']];if($('showNtp').checked)series.push(['ntp','#f6bf66']);
-  const samples=historyData?.points??[];const values=samples.flatMap(x=>series.flatMap(([key])=>[x[key]?.minNs,x[key]?.maxNs])).filter(Number.isFinite);
-  const max=Math.max(1000,...values.map(Math.abs));ctx.font='11px system-ui';ctx.fillStyle='#a3a6b8';
-  for(let i=0;i<5;i++){const y=top+(bottom-top)*i/4;ctx.strokeStyle='#2a2d3b';ctx.beginPath();ctx.moveTo(left,y);ctx.lineTo(right,y);ctx.stroke();ctx.fillText(((max-max*i/2)/1000).toFixed(2)+' µs',0,y+3);}
-  if(!historyData)return;
-  const from=Date.parse(historyData.from),to=Date.parse(historyData.to),x=t=>left+(right-left)*(t-from)/(to-from),y=n=>top+(max-n)/(2*max)*(bottom-top);
-  for(const [key,color] of series){
-    ctx.strokeStyle=color;ctx.lineWidth=1.5;ctx.beginPath();let previous=null;
-    for(const s of samples){const b=s[key],t=Date.parse(s.timestamp);if(!b){previous=null;continue;}
-      const px=x(t),py=y(b.offsetNs);
-      if(previous!==null&&t-previous<=historyData.bucketMs*1.5)ctx.lineTo(px,py);else{ctx.moveTo(px,py);ctx.lineTo(px+.5,py);}
-      if(b.minNs!==b.maxNs){ctx.moveTo(px,y(b.minNs));ctx.lineTo(px,y(b.maxNs));ctx.moveTo(px,py);}
-      previous=t;
-    }ctx.stroke();
+const chartOptions=()=>({scale:$('offsetScale').value==='auto'?null:Number($('offsetScale').value),tolerance:Number($('offsetTolerance').value)||DEFAULT_TOLERANCE_NS,trend:$('showMedian').checked});
+function renderPlots(){
+  const options=chartOptions();
+  for(const [id,key] of [['offset-chart','ptp'],['delay-chart','delay'],['ntp-chart','ntp'],['system-chart','system']]){
+    drawHistoryChart($(id),historyData,key,options);
+    if(key!=='delay'){$(key+'ScaleNote').textContent=scaleText(historyData,key,options.scale);renderQualitySummary($(key+'Stats'),historyData?.stats?.[key],options.tolerance);}
   }
-  const fmt=t=>new Date(t).toLocaleString(undefined,Number($('historyRange').value)>=720?{month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'}:{hour:'2-digit',minute:'2-digit',second:'2-digit'});
-  ctx.fillStyle='#a3a6b8';ctx.fillText(fmt(from),left,h-4);ctx.textAlign='right';ctx.fillText(fmt(to),right,h-4);
+  for(const el of document.querySelectorAll('.trend-legend'))el.hidden=!options.trend;
 }
-window.addEventListener('resize',chart);
-$('showNtp').addEventListener('change',chart);
+for(const id of ['offsetScale','offsetTolerance','showMedian'])$(id).addEventListener('change',renderPlots);
+
+window.addEventListener('resize',renderPlots);
 function renderHistory(data){
-  historyData=data;chart();
-  const format=s=>s?.count?`${s.count.toLocaleString()} samples · RMS ${micro(s.rmsNs)} · P95 ${micro(s.p95Ns)} · P99 ${micro(s.p99Ns)} · peak ${micro(s.maxNs)} · >10 µs: ${s.overTarget.toLocaleString()}`:'No valid samples';
-  show('ptpStats',format(data.stats.ptp));show('systemStats',format(data.stats.system));
-  const n=data.stats.ntp;show('ntpStats',n?.count?`${n.count.toLocaleString()} estimates · RMS ${micro(n.rmsNs)} · P95 ${micro(n.p95Ns)} · peak ${micro(n.maxNs)}`:'No NTP samples');
+  historyData=data;renderPlots();
   const p=data.stats.ptp;show('delayStats',p?.delayMeanNs==null?'—':`${micro(p.delayMeanNs)} mean · ${micro(p.delayMinNs)} min · ${micro(p.delayMaxNs)} max`);
-  show('historyInfo',(data.persistent?'Persistent archive · 7 days retained':'Monitor-only · volatile history')+(data.first?' · Samples from '+new Date(data.first).toLocaleString():' · No recorded samples in this interval'));
+  show('historyInfo',(data.persistent?'Persistent archive · 7 days retained':'Monitor-only · volatile history')+(data.first?' · Observed '+new Date(data.first).toLocaleString()+' – '+new Date(data.last).toLocaleString():' · No recorded samples in this interval'));
   const list=$('historyEvents');list.replaceChildren();
   for(const item of data.events){const tr=document.createElement('tr');const values=[new Date(item.timestamp).toLocaleString(),item.kind==='sample'?item.source==='ptp'?'PTP offset >10 µs':'System offset >10 µs':item.event.replaceAll('_',' '),item.kind==='sample'?micro(item.offsetNs):(item.detail==null?'—':typeof item.detail==='string'?item.detail:JSON.stringify(item.detail))];for(const v of values){const td=document.createElement('td');td.textContent=v;tr.append(td);}list.append(tr);}
   if(!data.events.length){const tr=document.createElement('tr'),td=document.createElement('td');td.colSpan=3;td.textContent='No recorded events or anomalies in this interval.';tr.append(td);list.append(tr);}
@@ -47,7 +32,7 @@ async function loadHistory(){
   catch(e){if(request===historyRequest)show('historyInfo','History unavailable: '+e.message);}
   finally{if(request===historyRequest)historyTimer=setTimeout(loadHistory,minutes>60?60000:10000);}
 }
-$('historyRange').addEventListener('change',()=>{historyData=null;chart();show('historyInfo','Loading selected interval…');void loadHistory();});
+$('historyRange').addEventListener('change',()=>{historyData=null;renderPlots();show('delayStats','—');$('historyEvents').replaceChildren();show('historyInfo','Loading selected interval…');void loadHistory();});
 function listErrors(messages){$('errors').replaceChildren(...messages.map(text=>{const el=document.createElement('li');el.textContent=text;return el;}));}
 function display(reply){const s=reply.snapshot;const fresh=s&&Date.now()-Date.parse(s.timestamp)<20000&&Date.now()-Date.parse(s.timestamp)>-2000;
   const p=fresh?s.ptp:null;const state=fresh?s.status:'unavailable';show('status',state);$('status').className='pill '+(state.startsWith('within')||state==='NTP synchronized (reported)'?'good':'warn');
