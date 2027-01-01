@@ -37,7 +37,7 @@ test('CSV preserves numeric sign and escapes formula-like text',()=>{
 test('dashboard script and required element IDs',async()=>{
   const html=await fs.readFile(new URL('../public/index.html',import.meta.url),'utf8'),js=await fs.readFile(new URL('../public/app.js',import.meta.url),'utf8');
   for(const [,id] of js.matchAll(/\$\('([^']+)'\)/g))assert.ok(html.includes('id="'+id+'"'),'Missing '+id);
-  for(const id of ['offset-chart','delay-chart','ptpStats','delayStats','driftStats','historyEvents','archive-status'])assert.ok(html.includes('id="'+id+'"'));
+  for(const id of ['offset-chart','delay-chart','ptpStats','delayStats','historyEvents','archive-status','metric-offset','metric-p95','metric-delay','metric-domain','metric-port','servo-fields'])assert.ok(html.includes('id="'+id+'"'),'Missing '+id);
   const {spawnSync}=await import('node:child_process');const {fileURLToPath}=await import('node:url');
   const check=spawnSync(process.execPath,['--check',fileURLToPath(new URL('../public/app.js',import.meta.url))],{encoding:'utf8'});assert.equal(check.status,0,check.stderr);
 });

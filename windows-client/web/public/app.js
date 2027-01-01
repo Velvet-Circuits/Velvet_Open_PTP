@@ -1,4 +1,5 @@
 import {drawHistoryChart,renderQualitySummary,scaleText,DEFAULT_TOLERANCE_NS} from './history-view.mjs';
+import {overview} from './overview.mjs';
 const $=id=>document.getElementById(id), dash='—';
 const present=x=>x===null||x===undefined||x===''?dash:String(x);
 const number=(x,d=2,unit='')=>typeof x==='number'&&Number.isFinite(x)?`${x.toFixed(d)}${unit}`:dash;
@@ -20,15 +21,14 @@ function renderPlots(){
   }
   for(const el of document.querySelectorAll('.trend-legend'))el.hidden=!options.trend;
 }
-for(const id of ['offsetScale','offsetTolerance','showMedian'])$(id).addEventListener('change',renderPlots);
+for(const id of ['offsetScale','offsetTolerance','showMedian'])$(id).addEventListener('change',()=>{renderPlots();if(id==='offsetTolerance'&&snapshot)renderOverview(snapshot);});
 function renderHistory(){
   renderPlots();
-  if(!historyData){value('delayStats',dash);value('driftStats',dash);return;}
+  if(!historyData){value('delayStats',dash);return;}
   const s=historyData.stats.ptp;
   value('historyInfo',String(s.count)+' valid PTP samples · '+s.invalid+' invalid · '+(historyData.first?'Observed '+new Date(historyData.first).toLocaleString()+' – '+new Date(historyData.last).toLocaleString():'No archived data for this interval'));
   value('delayStats',s.delayMeanNs!=null?'Mean '+fmtNs(s.delayMeanNs)+' · Min '+fmtNs(s.delayMinNs)+' · Max '+fmtNs(s.delayMaxNs):dash);
-  const ppm=n=>Number.isFinite(n)?number(n/1000,3,' ppm'):dash;
-  value('driftStats',s.count?'Mean '+ppm(s.freqMeanPpb)+' · Min '+ppm(s.freqMinPpb)+' · Max '+ppm(s.freqMaxPpb):dash);
+  if(snapshot)renderServoDiagnostics(snapshot);
   rows('historyEvents',historyData.events.map(e=>[new Date(e.timestamp).toLocaleString(),(e.event||'').replaceAll('_',' '),e.kind==='sample'?'Offset '+fmtNs(e.offsetNs)+' · delay '+fmtNs(e.delayNs):typeof e.detail==='object'?JSON.stringify(e.detail):e.detail]),3);
 }
 async function loadHistory(){
@@ -38,7 +38,7 @@ async function loadHistory(){
   catch(e){if(e.name!=='AbortError'&&historyAbort===controller)value('historyInfo','History: '+e.message,'warn');}
   finally{if(historyAbort===controller){historyTimer=setTimeout(loadHistory,minutes<=60?10000:60000);}}
 }
-$('historyRange').addEventListener('change',()=>{historyData=null;renderHistory();rows('historyEvents',[],3);value('historyInfo','Loading selected interval…');void loadHistory();});
+$('historyRange').addEventListener('change',()=>{historyData=null;renderHistory();if(snapshot)renderServoDiagnostics(snapshot);rows('historyEvents',[],3);value('historyInfo','Loading selected interval…');void loadHistory();});
 $('historyExport').addEventListener('click',async()=>{
   if(!token||exportBusy)return;exportBusy=true;updateButtons();clearTimeout(historyTimer);historyAbort?.abort();historyAbort=null;
   try{const res=await fetch('/api/history.csv?minutes='+$('historyRange').value,{headers:{Authorization:'Bearer '+token}});if(!res.ok)throw Error('CSV export failed (HTTP '+res.status+'); retry shortly');const blob=await res.blob(),url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download='velvet-windows-client.csv';a.click();setTimeout(()=>URL.revokeObjectURL(url),2000);}
@@ -48,14 +48,28 @@ function setAdapters(inv,selected){const list=inv?.adapters||[],key=JSON.stringi
 function showPolicy(){const automatic=$('policy').value!=='ptp-only';$('ntp-profile').hidden=!automatic;$('adapter').required=$('policy').value!=='ntp-only';$('ntp-primary').required=automatic;if(automatic)$('mode').value='adjust';const eligible=$('mode').value==='adjust'&&$('policy').value!=='ntp-only';$('fast-initial-profile').hidden=!eligible;if(!eligible)$('fast-initial-sync').checked=false;}
 function loadConfig(c){setAdapters(snapshot?.inventory,c.interfaceGuid);$('domain').value=c.domain;$('mode').value=c.adjustClock?'adjust':'monitor';$('timestamp-mode').value=c.legacyTimestamp?'legacy':'precise';$('shared').checked=c.allowSharedPorts;$('policy').value=c.clockPolicy||'ptp-only';$('ntp-primary').value=c.ntpPrimary||'';$('ntp-secondary').value=c.ntpSecondary||'';$('loss-seconds').value=c.lossSeconds??30;$('recovery-seconds').value=c.recoverySeconds??60;$('fast-initial-sync').checked=c.fastInitialSync===true;$('fast-initial-threshold').value=c.fastInitialThresholdMs??100;showPolicy();dirty=false;initialized=true;}
 function updateButtons(){const enabled=!!token&&!actionBusy&&!!snapshot;const stopped=snapshot?.state==='stopped';for(const el of $('config-form').elements)el.disabled=!enabled||!stopped;$('start').disabled=!enabled||!stopped||dirty||(snapshot?.config.clockPolicy!=='ntp-only'&&(!snapshot?.config.interfaceGuid||snapshot?.inventory?.preflightAvailable!==true));$('stop').disabled=!enabled||!(snapshot?.state==='running'||(snapshot?.policy?.active&&snapshot?.policy?.phase!=='stopping'));$('scan').disabled=!enabled;$('download').disabled=!enabled||!snapshot?.log;$('historyExport').disabled=!enabled||exportBusy;const peerReady=enabled&&stopped&&!dirty&&snapshot?.config.clockPolicy!=='ptp-only'&&!!snapshot?.config.ntpPrimary;$('configure-windows-time').disabled=!peerReady;$('probe-windows-time').disabled=!peerReady;}
-function render(s){snapshot=s;const t=s.telemetry||{},p=t.sample,inv=s.inventory,actual=s.policy?.active?s.policy.config:(s.runConfig||s.config),fresh=t.fresh&&p?.valid&&p.ageMs<=5000;const tone=s.state==='uncertain'?'bad':s.state==='running'?(fresh?'good':'warn'):s.state==='stopped'?'': 'warn';
-  const pol=s.policy||{},ntp=pol.ntp,hasPolicy=pol.active,ntpWriter=hasPolicy&&pol.writer==='ntp';
-  value('overall',hasPolicy?(pol.phase==='fault'?'HANDOVER BLOCKED':ntpWriter?(ntp?.status||'NTP ACQUIRING'):pol.phase==='ptp'?t.quality:pol.phase==='ptp-acquiring'?'PTP ACQUIRING':pol.phase.toUpperCase()):s.state==='running'?t.quality:s.state.toUpperCase(),hasPolicy&&ntpWriter?(ntp?.valid?'good':'warn'):tone);value('clock-state',s.nativeState==='stopped'?'STOPPED':t.state?t.state.toUpperCase():'WAITING',tone);value('engine-state',s.state.toUpperCase(),tone);
-  value('sample-status',`${s.message}${t.ageMs!==null&&t.ageMs!==undefined?` · Last native status ${(t.ageMs/1000).toFixed(1)} s ago`:''}`);
-  value('metric-offset',fresh?number(p.offsetUs,2,' µs'):dash,fresh?(Math.abs(p.offsetUs)<=1000?'good':'warn'):undefined);value('offset-note',fresh?'Fresh client-reported estimate':t.ageMs>5000||p?.ageMs>5000?'Last sample is stale':'Awaiting valid path-delay estimate');value('metric-delay',fresh?number(p.delayUs,2,' µs'):dash);value('metric-drift',t.fresh&&p&&p.ageMs<=5000?number(p.driftPpm,3,' ppm'):dash);value('metric-uptime',duration(s.uptimeMs));value('metric-mode',ntpWriter?'NTP · PTP '+(s.nativeState==='running'?'monitor only':'stopped'):s.nativeState==='stopped'?'No managed PTP engine':s.runConfig?(s.runConfig.adjustClock?(fresh?'Clock adjustment enabled':'Awaiting valid path delay'):'Monitor only'):'No managed engine');
-  value('clock-source',hasPolicy?(pol.writer==='ntp'?'NTP · Windows Time':pol.writer==='ptp'?(pol.phase==='ptp-acquiring'?'PTP · acquiring delay':'PTP · adjustment enabled'):pol.writer==='uncertain'?'Clock ownership uncertain':'No managed writer · holdover'):s.state==='running'||s.state==='stopping'?(s.runConfig?.adjustClock?'PTP · adjustment enabled':'PTP · monitor only'):s.state==='uncertain'?'Clock writer uncertain':'No managed clock writer');
+function renderOverview(s){
+  const o=overview(s,chartOptions().tolerance);
+  value('overall',o.status,o.statusTone);value('clock-source',o.source,o.sourceTone);
+  value('sample-status',o.sampleNote);
+  value('metric-offset',fmtNs(o.offsetNs),o.offsetTone);value('offset-note',o.offsetNote);
+  value('metric-p95',fmtNs(o.p95Ns),o.p95Tone);value('p95-note',o.p95Note);
+  value('metric-delay',number(o.delayUs,2,' µs'));value('metric-domain',o.domain);value('metric-port',o.domainNote);
+  return o;
+}
+function renderServoDiagnostics(s){
+  const t=s.telemetry||{},p=t.sample,h=historyData?.stats?.ptp,ppm=n=>Number.isFinite(n)?number(n/1000,3,' ppm'):dash;
+  const drift=s.nativeState==='running'&&t.fresh&&p&&p.ageMs<=5000?number(p.driftPpm,3,' ppm'):dash;
+  fields('servo-fields',[['Engine-reported correction',drift],['Archived mean correction',ppm(h?.freqMeanPpb)],['Archived minimum correction',ppm(h?.freqMinPpb)],['Archived maximum correction',ppm(h?.freqMaxPpb)],['Managed session uptime',duration(s.uptimeMs)],['Native servo state',s.nativeState==='running'?t.quality:dash]]);
+}
+function render(s){
+  snapshot=s;const o=renderOverview(s),t=s.telemetry||{},p=t.sample,inv=s.inventory,actual=s.policy?.active?s.policy.config:(s.runConfig||s.config),fresh=o.fresh;
+  const tone=s.state==='uncertain'?'bad':s.state==='running'?'good':s.state==='stopped'?'':'warn';
+  const pol=s.policy||{},ntp=pol.ntp,hasPolicy=pol.active;
+  value('clock-state',o.port,o.port==='SLAVE'&&fresh?'good':o.port==='FAULTY'?'bad':o.port==='STOPPED'?'':'warn');value('engine-state',s.state.toUpperCase(),tone);
+  renderServoDiagnostics(s);
   const a=s.historyArchive;value('archive-status',a?(a.error?'Archive warning: '+a.error+' · '+a.dropped+' dropped':'Persistent archive · 7 days · '+a.pending+' queued'):'Archive unavailable',a?.error?'warn':undefined);
-  fields('ptp-fields',[['Port state',t.fresh?t.state:dash],['Grandmaster identity',t.fresh?t.master:dash],['Domain',actual.domain],['Transport','UDP / IPv4'],['Delay mechanism','E2E'],['Slave → master',fresh?number(p.slaveToMasterUs,2,' µs'):dash],['Master → slave',fresh?number(p.masterToSlaveUs,2,' µs'):dash],['Native sample timestamp',p?.timestamp]]);
+  fields('ptp-fields',[['Port state',o.port],['Grandmaster identity',t.fresh&&s.nativeState==='running'?t.master:dash],['Domain',actual.domain],['Transport','UDP / IPv4'],['Delay mechanism','E2E'],['Slave → master',fresh?number(p.slaveToMasterUs,2,' µs'):dash],['Master → slave',fresh?number(p.masterToSlaveUs,2,' µs'):dash],['Native sample timestamp',p?.timestamp]]);
   fields('policy-fields',[['Policy',hasPolicy?pol.config?.clockPolicy:s.config.clockPolicy],['Phase',pol.phase],['Clock writer',hasPolicy?pol.writer:s.nativeState==='running'&&s.runConfig?.adjustClock?'ptp':'none'],['PTP candidate',pol.candidateMaster],['Candidate duration',hasPolicy?number(pol.candidateSeconds,0,' s'):dash],['Loss timer',hasPolicy?number(pol.lossSeconds,0,' s'):dash],['NTP source',ntp?.source],['NTP status',ntp?.status],['NTP stratum',ntp?.stratum],['NTP last good sync',number(ntp?.ageSeconds,1,' s')],['NTP phase offset',fmtNs(ntp?.offsetNs)],['NTP root dispersion',fmtNs(ntp?.rootDispersionNs)]]);
   value('ntp-configured',inv?.ntpConfig?'Existing Windows configuration: '+inv.ntpConfig.type+' · '+inv.ntpConfig.peers+(inv.ntpConfig.policyPresent?' · Group policy present':''):'Refresh Windows inventory to see existing NTP peers');
   fields('clock-fields',[['Windows Time service',inv?.w32time],['Elevated management',yes(inv?.elevated)],['Adjustment disabled',yes(inv?.clock?.disabled)],['Clock correction',number(inv?.clock?.ppm,3,' ppm')],['Nominal increment',inv?.clock?.increment],['Current adjustment',inv?.clock?.adjustment],['Inventory sampled',inv?.sampledAt]]);
@@ -70,7 +84,7 @@ function render(s){snapshot=s;const t=s.telemetry||{},p=t.sample,inv=s.inventory
   if(!initialized)loadConfig(s.config);else setAdapters(inv,$('adapter').value||s.config.interfaceGuid);updateButtons();
 }
 async function api(url,method='GET',data){const options={method,headers:{}};if(token)options.headers.Authorization='Bearer '+token;if(method==='POST'){options.headers['Content-Type']='application/json';options.body=JSON.stringify(data||{});}const res=await fetch(url,options);const value=await res.json();if(!res.ok)throw Error(value.error||`HTTP ${res.status}`);return value;}
-async function refresh(){if(busy)return;busy=true;try{render(await api('/api/status'));}catch(e){value('overall','DISCONNECTED','bad');value('sample-status',e.message);for(const id of ['metric-offset','metric-delay','metric-drift'])value(id,dash);snapshot=null;updateButtons();}finally{busy=false;}}
+async function refresh(){if(busy)return;busy=true;try{render(await api('/api/status'));}catch(e){value('overall','DISCONNECTED','bad');value('sample-status',e.message);value('clock-source','Clock writer unavailable','warn');for(const id of ['metric-offset','metric-p95','metric-delay','metric-domain'])value(id,dash);value('offset-note','No fresh telemetry');value('p95-note','No fresh telemetry');value('metric-port','Port: —');snapshot=null;updateButtons();}finally{busy=false;}}
 async function action(work){if(actionBusy)return;actionBusy=true;updateButtons();try{await work();}catch(e){value('admin-message',e.message,'bad');}finally{actionBusy=false;updateButtons();void refresh();}}
 $('unlock').addEventListener('submit',e=>{e.preventDefault();void action(async()=>{token=$('token').value.trim();try{await api('/api/unlock','POST');}catch(e){token='';throw e;} $('token').value='';$('unlock-card').hidden=true;$('admin-panel').hidden=false;value('admin-state','UNLOCKED','good');value('admin-message','Administrator controls unlocked.');try{await api('/api/inventory','POST');}catch(e){value('admin-message',e.message,'warn');}});});
 $('lock').addEventListener('click',()=>{token='';$('admin-panel').hidden=true;$('unlock-card').hidden=false;value('admin-state','LOCKED');value('admin-message','Controls locked. A running engine is unaffected.');updateButtons();});
