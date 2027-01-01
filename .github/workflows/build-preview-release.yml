@@ -152,10 +152,23 @@ jobs:
           Expand-Archive -LiteralPath $x64[0].FullName -DestinationPath $payload
           $iscc = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'
           if (-not (Test-Path -LiteralPath $iscc -PathType Leaf)) { throw 'Inno Setup compiler unavailable on runner; do not publish partial release' }
-          & $iscc "/DPayloadDir=$payload" "/DOutputDir=$dist" "/DVersion=$version" (Join-Path $PWD 'tooling/release-tools/WindowsClient.iss')
+          if ([version]$version -lt [version]'0.1.4') { throw 'Machine-wide installer requires Windows client 0.1.4 or newer; use the historical workflow for older source.' }
+          $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+          if (-not (Test-Path -LiteralPath $csc -PathType Leaf)) { throw 'Framework C# compiler unavailable' }
+          $clockSource = Join-Path $PWD 'tooling/release-tools/ClockControl.cs'
+          $manifestFile = Join-Path $PWD 'tooling/release-tools/ClockControl.manifest'
+          $clockTest = Join-Path $env:RUNNER_TEMP 'velvet-clock-test.exe'
+          $clockControl = Join-Path $env:RUNNER_TEMP 'VelvetPTP.exe'
+          & $csc /nologo /target:exe /platform:x64 "/out:$clockTest" /reference:System.Management.dll /reference:System.ServiceProcess.dll /reference:System.Windows.Forms.dll "$clockSource"
+          if ($LASTEXITCODE -ne 0) { throw 'Clock lifecycle helper test compilation failed' }
+          & $clockTest --self-test
+          if ($LASTEXITCODE -ne 0) { throw 'Clock lifecycle mock tests failed' }
+          & $csc /nologo /target:exe /platform:x64 "/out:$clockControl" "/win32manifest:$manifestFile" /reference:System.Management.dll /reference:System.ServiceProcess.dll /reference:System.Windows.Forms.dll "$clockSource"
+          if ($LASTEXITCODE -ne 0 -or -not (Test-Path $clockControl -PathType Leaf)) { throw 'Elevated launcher build failed' }
+          & $iscc "/DPayloadDir=$payload" "/DOutputDir=$dist" "/DVersion=$version" "/DClockControl=$clockControl" (Join-Path $PWD 'tooling/release-tools/WindowsClient.iss')
           if ($LASTEXITCODE -ne 0 -or -not (Test-Path "$dist/Velvet_Open_PTP_Windows_$version-preview_x64_Setup.exe")) { throw 'Setup build failed' }
           "windows-client-v$version-preview" | Set-Content -Encoding utf8 -NoNewline "$dist/release-tag.txt"
-          "Source commit: $env:SOURCE_COMMIT`nWindows Client $version development preview.`n`nPortable x64/Win32 and unsigned x64 installer. Node.js 20+ is an external prerequisite; installer does not start clock services. Field validation pending." | Set-Content -Encoding utf8 "$dist/release-notes.txt"
+          "Source commit: $env:SOURCE_COMMIT`nWindows Client $version development preview.`n`nPortable x64/Win32 and unsigned machine-wide x64 installer. Node.js 20+ in Program Files is an external prerequisite. Setup stops Windows Time; the elevated launcher rechecks it, and uninstall starts it again. Startup type unchanged. PTP start is explicit. Field validation pending." | Set-Content -Encoding utf8 "$dist/release-notes.txt"
           $packages = @(Get-ChildItem $dist -File | Where-Object { $_.Extension -in '.zip','.exe' } | Sort-Object Name)
           if ($packages.Count -ne 3) { throw 'Expected three Windows distribution packages' }
           $lines = $packages | ForEach-Object { "$( (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant())  $($_.Name)" }
