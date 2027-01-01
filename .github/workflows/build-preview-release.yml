@@ -139,6 +139,7 @@ jobs:
           if ($win32[0].Name -ne "Velvet_Open_PTP_Windows_$version-preview_Win32.zip") { throw 'Mismatched package versions' }
           # Reject incomplete portable/UI payloads before creating any installer.
           $requiredFiles = @('ptpd.exe','licenses/Velvet-LICENSE.txt','web/package.json','web/server.mjs','web/manager.mjs','web/telemetry.mjs','web/history.mjs','web/Run-Engine.ps1','web/Inspect-Windows.ps1','web/EngineSupervisor.cs','web/public/index.html','web/public/style.css','web/public/app.js')
+          if ([version]$version -ge [version]'0.1.7') { $requiredFiles += @('web/Manage-WindowsTime.ps1','web/ntp-probe.mjs','web/test/windows-time-peers.ps1','web/test/windows-time-peers.test.mjs') }
           foreach ($zip in $zips) {
             $archive = [System.IO.Compression.ZipFile]::OpenRead($zip.FullName)
             try {
@@ -168,7 +169,8 @@ jobs:
           & $iscc "/DPayloadDir=$payload" "/DOutputDir=$dist" "/DVersion=$version" "/DClockControl=$clockControl" (Join-Path $PWD 'tooling/release-tools/WindowsClient.iss')
           if ($LASTEXITCODE -ne 0 -or -not (Test-Path "$dist/Velvet_Open_PTP_Windows_$version-preview_x64_Setup.exe")) { throw 'Setup build failed' }
           "windows-client-v$version-preview" | Set-Content -Encoding utf8 -NoNewline "$dist/release-tag.txt"
-          "Source commit: $env:SOURCE_COMMIT`nWindows Client $version development preview.`n`nPortable x64/Win32 and unsigned machine-wide x64 installer. Node.js 20+ in Program Files is an external prerequisite. Setup stops Windows Time; the elevated launcher rechecks it, and uninstall starts it again. Startup type unchanged. Clock policy start is explicit. PTP preferred and NTP-only use the existing approved Windows Time manual NTP client configuration; no peer or startup type changes. Field validation pending." | Set-Content -Encoding utf8 "$dist/release-notes.txt"
+          $peerNote = if ([version]$version -ge [version]'0.1.7') { 'Explicit Web UI configuration of the existing manual Windows Time NTP peers is available while stopped in the machine-wide install. Original peer list backed up and restored before uninstall restarts W32Time; no service startup type or domain/policy changes.' } else { 'No peer or startup type changes.' }
+          "Source commit: $env:SOURCE_COMMIT`nWindows Client $version development preview.`n`nPortable x64/Win32 and unsigned machine-wide x64 installer. Node.js 20+ in Program Files is an external prerequisite. Setup stops Windows Time; the elevated launcher rechecks it, and uninstall starts it again. Startup type unchanged. Clock policy start is explicit. PTP preferred and NTP-only use the existing approved Windows Time manual NTP client configuration. $peerNote Field validation pending." | Set-Content -Encoding utf8 "$dist/release-notes.txt"
           $packages = @(Get-ChildItem $dist -File | Where-Object { $_.Extension -in '.zip','.exe' } | Sort-Object Name)
           if ($packages.Count -ne 3) { throw 'Expected three Windows distribution packages' }
           $lines = $packages | ForEach-Object { "$( (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant())  $($_.Name)" }

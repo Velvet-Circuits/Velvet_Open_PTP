@@ -48,7 +48,7 @@ Name: "{group}\Windows PTP Client documentation"; Filename: "{app}\README.md"
 Name: "{group}\Uninstall Windows PTP Client"; Filename: "{uninstallexe}"
 
 [Messages]
-WelcomeLabel2=This preview installs the Windows PTP client in Program Files.%n%nSetup stops Windows Time (W32Time). Windows Time will be started again when the client is uninstalled. Its startup configuration is not changed. The launcher requests administrator approval, and PTP must be started explicitly in the Web UI.%n%nUse this installer only on an authorized PTP client computer. Stop any previous PTP client and management server gracefully before updating. Node.js 20+ must be installed separately in Program Files.
+WelcomeLabel2=This preview installs the Windows PTP client in Program Files.%n%nSetup stops Windows Time (W32Time). Windows Time will be started again when the client is uninstalled. If you explicitly configure NTP peers from the Web UI, the original peer list is backed up and restored before Windows Time starts on uninstall. Its startup configuration is not changed. The launcher requests administrator approval, and PTP must be started explicitly in the Web UI.%n%nUse this installer only on an authorized PTP client computer. Stop any previous PTP client and management server gracefully before updating. Node.js 20+ must be installed separately in Program Files.
 
 [Code]
 var
@@ -123,7 +123,7 @@ begin
       ExpandConstant('{app}'), SW_HIDE, ewWaitUntilTerminated, Status) then
       Status := -1;
     if Status <> 0 then begin
-      MsgBox('Uninstall was stopped: Windows Time could not be restored safely. Stop the PTP engine and management server before retrying.', mbError, MB_OK);
+      MsgBox('Uninstall was stopped: Windows Time could not be restored safely. Stop the PTP engine and management server before retrying. If peers were changed outside Velvet, review the preceding diagnostic; the protected backup has been retained.', mbError, MB_OK);
       Abort;
     end;
   end;
