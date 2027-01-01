@@ -7,6 +7,7 @@ import { randomUUID } from 'node:crypto';
 import { Telemetry } from './telemetry.mjs';
 import { HistoryArchive } from './history.mjs';
 import { ClockPolicy, POLICY_DEFAULTS, validatePolicy } from './clock-policy.mjs';
+import {probePeer} from './ntp-probe.mjs';
 
 const exec = promisify(execFile);
 export const DEFAULT_CONFIG = Object.freeze({interfaceGuid:'',domain:10,adjustClock:false,legacyTimestamp:false,allowSharedPorts:false,...POLICY_DEFAULTS});
@@ -38,12 +39,13 @@ function parseLines(stream, onLine) {
   stream.on('end',()=>{if(pending)onLine(pending.trimEnd());});
 }
 export class Manager {
-  constructor({dataDir,webDir,engine,inspect,launch,service,clock=()=>performance.now()}) {
+  constructor({dataDir,webDir,engine,inspect,launch,service,probe=probePeer,clock=()=>performance.now()}) {
     this.dataDir=dataDir;this.webDir=webDir;this.engine=engine;this.clock=clock;this.configFile=path.join(dataDir,'config.json');this.config={...DEFAULT_CONFIG};
     this.inspect=inspect||(()=>this.inspectWindows());this.launch=launch||((c,log)=>this.launchWindows(c,log));
     this.archive=new HistoryArchive(path.join(dataDir,'history'));this.session=null;this.polling=null;
     this.telemetry=new Telemetry(clock,r=>this.record(r));this.state='stopped';this.message='Engine stopped';this.child=null;this.pid=null;this.log=null;this.runConfig=null;this.startedAt=null;this.inventory=null;this.inspection=null;this.exitCode=null;this.lastError=null;this.offset=0;this.decoder=null;this.partial='';this.reading=false;
-    this.policy=new ClockPolicy({native:()=>this.nativeStatus(),startNative:(c,a)=>this.startConfirmed(c,a),stopNative:()=>this.stopConfirmed(),service:service||((action,c)=>this.windowsTime(action,c))},{clock,record:(r,c)=>this.recordPolicy(r,c)});
+    this.service=service||((action,c)=>this.windowsTime(action,c));this.probe=probe;this.ntpPlan=null;
+    this.policy=new ClockPolicy({native:()=>this.nativeStatus(),startNative:(c,a)=>this.startConfirmed(c,a),stopNative:()=>this.stopConfirmed(),service:this.service},{clock,record:(r,c)=>this.recordPolicy(r,c)});
   }
   record(r){
     if(!this.session||!this.runConfig)return;
@@ -68,7 +70,7 @@ export class Manager {
   }
   async save(value) {
     if(this.state!=='stopped'||this.child||this.policy.active||this.policyStartPending) throw Error('Stop the managed clock policy before changing configuration');
-    this.state='configuring';
+    this.state='configuring';this.ntpPlan=null;
     const temp=this.configFile+'.'+randomUUID()+'.tmp';
     try { const c=validateConfig(value); await fs.writeFile(temp,JSON.stringify(c,null,2)+'\n',{flag:'wx',mode:0o600});await fs.rename(temp,this.configFile);this.config=c;return c; }
     finally { this.state='stopped';await fs.unlink(temp).catch(()=>{}); }
@@ -80,6 +82,7 @@ export class Manager {
   }
   async start(acknowledgements={}) {
     if(this.policy.active||this.policyStartPending||this.state!=='stopped'||this.child)throw Error('Clock policy already running or transitioning');
+    this.ntpPlan=null;
     const c=validateConfig(this.config,this.config.clockPolicy!=='ntp-only');
     if(c.clockPolicy==='ptp-only')return this.startNative(c,acknowledgements);
     // Check an approved adapter/ports before launching automatic PTP. NTP-only
@@ -140,10 +143,51 @@ export class Manager {
     this.child.stdin.write('stop\n',error=>{if(error){this.state='running';this.lastError=error.message;}});
     return this.snapshot();
   }
+  // Only a stopped, non-transitioning clock policy may plan/apply or probe
+  // saved NTP peers. Set the state synchronously before awaiting any helper.
+  beginPeerOperation(){
+    if(this.state!=='stopped'||this.child||this.policy.active||this.policyStartPending)throw Error('Stop the managed clock policy before configuring Windows Time');
+    const config=validateConfig(this.config);
+    if(config.clockPolicy==='ptp-only'||!config.ntpPrimary)throw Error('Save an NTP-enabled policy with trusted peers first');
+    this.state='configuring';return config;
+  }
+  async planWindowsTime(){
+    const config=this.beginPeerOperation();this.ntpPlan=null;
+    try{
+      const data=await this.service('Plan',config);
+      this.checkPeerPlan(data,config);
+      this.ntpPlan={id:randomUUID(),current:data.currentPeers,target:data.targetPeers,config:this.config,expires:performance.now()+120000};
+      return {planId:this.ntpPlan.id,currentPeers:data.currentPeers,targetPeers:data.targetPeers,backupExists:data.backupExists};
+    }finally{this.state='stopped';}
+  }
+  checkPeerPlan(data,config){
+    const target=config.ntpPrimary+',0x8'+(config.ntpSecondary?' '+config.ntpSecondary+',0xA':'');
+    if(data?.state!=='Stopped'||!Array.isArray(data.ptpd)||data.ptpd.length||typeof data.currentPeers!=='string'||data.currentPeers.length>4096||data.targetPeers!==target||typeof data.backupExists!=='boolean')throw Error('Invalid or unsafe Windows Time peer configuration response');
+  }
+  async configureWindowsTime(input){
+    if(!input||Object.keys(input).some(k=>!['planId','confirmed'].includes(k))||input.confirmed!==true||typeof input.planId!=='string')throw Error('Explicit confirmation of the displayed peer plan is required');
+    const plan=this.ntpPlan;
+    if(!plan||plan.id!==input.planId||plan.config!==this.config||performance.now()>plan.expires)throw Error('Peer configuration preview expired or changed; preview again');
+    const config=this.beginPeerOperation();this.ntpPlan=null;
+    try{
+      const result=await this.service('Configure',{...config,expectedCurrent:plan.current});
+      this.checkPeerPlan(result,config);
+      if(result.currentPeers!==plan.target)throw Error('Windows Time peer update not confirmed');
+      if(this.inventory?.ntpConfig)this.inventory={...this.inventory,ntpConfig:{...this.inventory.ntpConfig,peers:result.currentPeers}};
+      try{await this.refresh();}catch{} // A verified update is not undone by inventory failure.
+      return {currentPeers:result.currentPeers,backupExists:result.backupExists,serviceState:result.state};
+    }finally{this.state='stopped';}
+  }
+  async probeWindowsTime(){
+    const config=this.beginPeerOperation();
+    try{return {results:await Promise.all([config.ntpPrimary,config.ntpSecondary].filter(Boolean).map(peer=>this.probe(peer)))};}
+    finally{this.state='stopped';}
+  }
   async windowsTime(action,c) {
     if(process.platform!=='win32')throw Error('Windows Time management requires Windows');
     const args=['-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',path.join(this.webDir,'Manage-WindowsTime.ps1'),'-Action',action];
     if(c?.ntpPrimary)args.push('-Primary',c.ntpPrimary);if(c?.ntpSecondary)args.push('-Secondary',c.ntpSecondary);
+    if(action==='Configure')args.push('-ExpectedCurrentBase64',Buffer.from('v1:'+c.expectedCurrent,'utf8').toString('base64'));
     const {stdout}=await exec('powershell.exe',args,{windowsHide:true,timeout:25000,maxBuffer:1024*1024});
     const s=JSON.parse(stdout.replace(/^\uFEFF/,''));if(!s||typeof s.state!=='string'||!Array.isArray(s.ptpd))throw Error('Invalid Windows Time response');
     if(this.inventory)this.inventory={...this.inventory,w32time:s.state,ptpd:s.ptpd};return s;
@@ -195,6 +239,6 @@ export class Manager {
   snapshot() {
     const policy=this.policy.snapshot();
     const overall=this.policyStartPending&&!policy.active?'starting':policy.active?(policy.phase==='fault'?'uncertain':policy.phase==='stopping'?'stopping':policy.phase==='starting'||policy.phase==='handover'?'starting':'running'):this.state;
-    return {version:'0.1.6-preview',policy,nativeState:this.state,historyArchive:this.archive.status(),config:this.config,runConfig:this.runConfig,state:overall,message:policy.active?policy.message:this.message,pid:this.pid,exitCode:this.exitCode,lastError:this.lastError,log:this.log?path.basename(this.log):null,uptimeMs:policy.active?policy.uptimeMs:this.startedAt===null?null:Math.round((this.state==='stopped'||this.state==='uncertain'?this.endedAt:this.clock())-this.startedAt),inventory:this.inventory,telemetry:this.telemetry.snapshot({running:this.state==='running'||this.state==='stopping',adjustClock:this.runConfig?.adjustClock===true})};
+    return {version:'0.1.7-preview',policy,nativeState:this.state,historyArchive:this.archive.status(),config:this.config,runConfig:this.runConfig,state:overall,message:policy.active?policy.message:this.message,pid:this.pid,exitCode:this.exitCode,lastError:this.lastError,log:this.log?path.basename(this.log):null,uptimeMs:policy.active?policy.uptimeMs:this.startedAt===null?null:Math.round((this.state==='stopped'||this.state==='uncertain'?this.endedAt:this.clock())-this.startedAt),inventory:this.inventory,telemetry:this.telemetry.snapshot({running:this.state==='running'||this.state==='stopping',adjustClock:this.runConfig?.adjustClock===true})};
   }
 }

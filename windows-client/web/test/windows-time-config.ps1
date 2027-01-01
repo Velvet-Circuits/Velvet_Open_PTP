@@ -3,7 +3,7 @@ $ErrorActionPreference='Stop'
 $tokens=$null;$errors=$null
 $ast=[System.Management.Automation.Language.Parser]::ParseFile((Join-Path $PSScriptRoot '..\Manage-WindowsTime.ps1'),[ref]$tokens,[ref]$errors)
 if($errors.Count){throw ($errors | Out-String)}
-foreach($name in 'Normalize-Peer','Require-Config') {
+foreach($name in 'Normalize-Peer','Require-Environment','Expected-Peers','Require-Config') {
     $def=$ast.Find({param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name},$true)
     if(!$def){throw "Missing function $name"}
     . ([ScriptBlock]::Create($def.Extent.Text))
@@ -26,7 +26,7 @@ function Refuses([scriptblock]$Work) {
     if(!$failed){throw 'Expected configuration refusal'}
 }
 Require-Config
-$Secondary='time.example';$script:servers='192.168.25.249,0x8 time.example,0x9';Require-Config
+$Secondary='time.example';$script:servers='192.168.25.249,0x8 time.example,0xA';Require-Config
 $script:servers='192.168.25.249,0x8 wrong.example,0x9';Refuses {Require-Config}
 $script:servers='192.168.25.249,0x4 time.example,0x9';Refuses {Require-Config}
 $script:servers='192.168.25.249,0x8 time.example,0x9'

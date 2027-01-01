@@ -18,6 +18,9 @@ namespace Velvet.Setup {
         void Forget();
         void CheckIdle();
         void CheckCanRestore();
+        bool HasPeerBackup();
+        void CheckPeerRestore();
+        void RestorePeers();
         bool Running();
         void Stop();
         void Start();
@@ -56,8 +59,19 @@ namespace Velvet.Setup {
         }
         internal static void Release(IClock clock) {
             clock.CheckIdle();
-            if (!clock.InitialRunning().HasValue) return;
+            if (!clock.InitialRunning().HasValue) {
+                if (clock.HasPeerBackup()) throw new InvalidOperationException("Windows Time peer backup exists without a valid installation lease; restore requires manual recovery.");
+                return;
+            }
             clock.CheckCanRestore();
+            // The same protected backup is retained across upgrades. Check for
+            // external changes before stopping Windows Time, then restore while
+            // stopped. If any step fails uninstall must not remove the payload.
+            if (clock.HasPeerBackup()) {
+                clock.CheckPeerRestore();
+                clock.Stop();
+                clock.RestorePeers();
+            }
             // The operator requested W32Time to resume on uninstall, even if they had
             // manually stopped an otherwise enabled service before first installation.
             clock.Start();
@@ -76,6 +90,7 @@ namespace Velvet.Setup {
     internal sealed class WindowsClock : IClock {
         private const string Key = @"SOFTWARE\Velvet Circuits\Open PTP\Windows Client";
         private const string Marker = "InitialW32TimeRunning";
+        private const string PeerBackup = "NtpPeerBackupV1";
         private const string Service = "W32Time";
         private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(20);
 
@@ -130,6 +145,39 @@ namespace Velvet.Setup {
                 if (!(mode is int) || (((int)mode != 2) && ((int)mode != 3)))
                     throw new InvalidOperationException("Windows Time is absent, disabled, or governed by an unsupported startup configuration. Setup will not change its startup type.");
             }
+        }
+        public bool HasPeerBackup() {
+            using (RegistryKey h = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry64))
+            using (RegistryKey k = h.OpenSubKey(Key, false))
+                return k != null && k.GetValue(PeerBackup) != null;
+        }
+        private void RunPeerRestore(string action) {
+            string directory = AppDomain.CurrentDomain.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar);
+            string expected = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "Velvet Open PTP Windows Client");
+            if (!String.Equals(Path.GetFullPath(directory), Path.GetFullPath(expected), StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException("Peer restoration requires the protected Program Files installation.");
+            string script = Path.Combine(directory, @"web\Manage-WindowsTime.ps1");
+            if (!File.Exists(script)) throw new InvalidOperationException("Window Time restoration helper missing; repair the installation before uninstall.");
+            string powershell = Path.Combine(Environment.SystemDirectory, @"WindowsPowerShell\v1.0");
+            ProcessStartInfo info = new ProcessStartInfo {
+                FileName = Path.Combine(powershell, "powershell.exe"),
+                Arguments = "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"" + script + "\" -Action " + action,
+                WorkingDirectory = directory, UseShellExecute = false, CreateNoWindow = true,
+                RedirectStandardOutput = true, RedirectStandardError = true
+            };
+            info.EnvironmentVariables["PSModulePath"] = Path.Combine(powershell,"Modules") + ";" +
+                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), @"WindowsPowerShell\Modules");
+            info.EnvironmentVariables["PATH"] = Environment.SystemDirectory + ";" + powershell + ";" +
+                Environment.GetFolderPath(Environment.SpecialFolder.Windows);
+            using (Process p = Process.Start(info)) {
+                if (!p.WaitForExit(25000)) throw new System.TimeoutException("Windows Time peer restoration could not be confirmed; retry only after the helper exits.");
+                if (p.ExitCode != 0) throw new InvalidOperationException("Windows Time peer restoration refused: " + p.StandardError.ReadToEnd());
+            }
+        }
+        public void CheckPeerRestore() { RunPeerRestore("RestoreCheck"); }
+        public void RestorePeers() { 
+            RunPeerRestore("Restore");
+            if (HasPeerBackup()) throw new InvalidOperationException("Windows Time peer backup was not cleared after verified restoration.");
         }
         public bool Running() {
             using (ServiceController sc = new ServiceController(Service)) {
@@ -264,14 +312,17 @@ namespace Velvet.Setup {
     // network or processes are touched when --self-test is selected.
     internal static class Tests {
         private sealed class Fake : IClock {
-            internal bool running, busy, disabled, failStop, failStart;
+            internal bool running, busy, disabled, failStop, failStart, peerBackup, peerConflict, failPeerRestore;
             internal bool? marker;
-            internal int stops, starts;
+            internal int stops, starts, restorations;
             public bool? InitialRunning() { return marker; }
             public void Remember(bool initial) { marker = initial; }
             public void Forget() { marker = null; }
             public void CheckIdle() { if (busy) throw new Exception("busy"); }
             public void CheckCanRestore() { if (disabled) throw new Exception("disabled"); }
+            public bool HasPeerBackup() { return peerBackup; }
+            public void CheckPeerRestore() { if (peerConflict) throw new Exception("external peers"); }
+            public void RestorePeers() { if (running || failPeerRestore) throw new Exception("restore blocked"); restorations++; peerBackup = false; }
             public bool Running() { return running; }
             public void Stop() { stops++; if (failStop) { running = false; throw new Exception("stop"); } running = false; }
             public void Start() { starts++; if (failStart) throw new Exception("start"); running = true; }
@@ -302,7 +353,15 @@ namespace Velvet.Setup {
                 Fails(delegate { Lease.Release(c); }); Check(c.marker == true, "failed restore retains ownership");
                 c = new Fake { running = true }; Fails(delegate { Lease.PrepareLaunch(c); });
                 Check(c.running && c.stops == 0, "unmanaged launch refuses service change");
-                Console.WriteLine("Clock lifecycle mock tests: PASS (10 scenarios).");
+                c = new Fake { running = true, marker = true, peerBackup = true };
+                Lease.Release(c); Check(c.restorations == 1 && c.running && !c.peerBackup && c.marker == null, "restore original peers before service restart");
+                c = new Fake { running = true, marker = true, peerBackup = true, peerConflict = true };
+                Fails(delegate { Lease.Release(c); }); Check(c.running && c.stops == 0 && c.peerBackup && c.marker == true, "external change blocks uninstall before stopping service");
+                c = new Fake { running = false, marker = true, peerBackup = true, failPeerRestore = true };
+                Fails(delegate { Lease.Release(c); }); Check(!c.running && c.starts == 0 && c.peerBackup && c.marker == true, "failed restore preserves backup and blocks restart");
+                c = new Fake { running = false, peerBackup = true };
+                Fails(delegate { Lease.Release(c); }); Check(c.peerBackup && c.starts == 0, "orphaned backup blocks uninstall");
+                Console.WriteLine("Clock lifecycle mock tests: PASS (14 scenarios).");
                 return 0;
             } catch (Exception e) { Console.Error.WriteLine(e.Message); return 1; }
         }

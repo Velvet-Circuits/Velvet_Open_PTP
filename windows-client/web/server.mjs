@@ -61,6 +61,9 @@ export function createServer({manager,token,port=8791,publicDir=path.join(HERE,'
       if(url.pathname==='/api/unlock'){send(res,200,{ok:true});return;}
       if(url.pathname==='/api/inventory'){send(res,200,await manager.refresh());return;}
       if(url.pathname==='/api/config'){send(res,200,await manager.save(input));return;}
+      if(url.pathname==='/api/windows-time/plan'){if(Object.keys(input).length)throw Error('Save the NTP profile first');send(res,200,await manager.planWindowsTime());return;}
+      if(url.pathname==='/api/windows-time/configure'){send(res,200,await manager.configureWindowsTime(input));return;}
+      if(url.pathname==='/api/windows-time/probe'){if(Object.keys(input).length)throw Error('Save the NTP profile first');send(res,200,await manager.probeWindowsTime());return;}
       if(url.pathname==='/api/start'){send(res,202,await manager.start(input));return;}
       if(url.pathname==='/api/stop'){send(res,202,await manager.requestStop());return;}
       send(res,404,{error:'Not found'});
