@@ -1,3 +1,4 @@
+import {drawHistoryChart,renderQualitySummary,scaleText,DEFAULT_TOLERANCE_NS} from './history-view.mjs';
 const $=id=>document.getElementById(id), dash='—';
 const present=x=>x===null||x===undefined||x===''?dash:String(x);
 const number=(x,d=2,unit='')=>typeof x==='number'&&Number.isFinite(x)?`${x.toFixed(d)}${unit}`:dash;
@@ -10,35 +11,22 @@ function duration(ms){if(typeof ms!=='number'||!Number.isFinite(ms))return dash;
 function textLog(id,text){const el=$(id),follow=el.scrollHeight-el.scrollTop-el.clientHeight<35;if(el.textContent!==text){el.textContent=text;if(follow)el.scrollTop=el.scrollHeight;}}
 let historyData=null,historyAbort=null,historyTimer=null,exportBusy=false;
 const fmtNs=n=>Number.isFinite(n)?number(n/1000,2,' µs'):dash;
-function chart(id,data,key,color){
-  const c=$(id),r=c.getBoundingClientRect();if(r.width<30)return;
-  const dpr=Math.min(window.devicePixelRatio||1,2),w=r.width,h=r.height;c.width=Math.round(w*dpr);c.height=Math.round(h*dpr);
-  const ctx=c.getContext('2d');ctx.scale(dpr,dpr);ctx.font='11px system-ui';ctx.fillStyle='#a3a6b8';
-  const points=(data?.points||[]).filter(p=>p[key]&&Number.isFinite(p[key].minNs)&&Number.isFinite(p[key].maxNs));
-  if(!points.length){ctx.textAlign='center';ctx.fillText('No valid samples in this interval',w/2,h/2);return;}
-  const from=Date.parse(data.from),to=Date.parse(data.to),l=55,right=w-12,t=12,b=h-25;
-  let min=Math.min(...points.map(p=>p[key].minNs/1000)),max=Math.max(...points.map(p=>p[key].maxNs/1000));
-  if(key==='ptp'||key==='ntp'){max=Math.max(1,Math.abs(min),Math.abs(max));min=-max;}else{const padding=Math.max(1,(max-min)*.12);min=Math.max(0,min-padding);max+=padding;}
-  const x=time=>l+(time-from)/(to-from)*(right-l),y=ns=>b-(ns/1000-min)/(max-min)*(b-t);
-  ctx.textAlign='right';for(let i=0;i<5;i++){const v=min+(max-min)*i/4,yy=y(v*1000);ctx.strokeStyle='#2a2d3b';ctx.beginPath();ctx.moveTo(l,yy);ctx.lineTo(right,yy);ctx.stroke();ctx.fillText(Math.abs(v)>=10000?v.toExponential(1):v.toFixed(Math.abs(v)<10?1:0),l-7,yy+4);}
-  ctx.save();ctx.beginPath();ctx.rect(l,t,right-l,b-t);ctx.clip();
-  ctx.strokeStyle=color;ctx.lineWidth=1.2;let previous=null;
-  for(const p of points){const time=Date.parse(p.timestamp),v=p[key],xx=x(time),yy=y(v.offsetNs);ctx.globalAlpha=.5;ctx.beginPath();ctx.moveTo(xx,y(v.minNs));ctx.lineTo(xx,y(v.maxNs));ctx.stroke();ctx.globalAlpha=1;
-    const session=key==='ntp'?p.ntpSession:p.session,segment=key==='ntp'?null:p.segment,mixed=key==='ntp'?p.ntpMixedSession:p.mixedSession;
-    if(previous&&time-previous.time<=data.bucketMs*1.01&&!mixed&&!previous.mixed&&session===previous.session&&segment===previous.segment){ctx.beginPath();ctx.moveTo(previous.x,previous.y);ctx.lineTo(xx,yy);ctx.stroke();}
-    ctx.fillStyle=color;ctx.fillRect(xx-1,yy-1,2,2);previous={time,x:xx,y:yy,session,segment,mixed};}
-  ctx.restore();ctx.globalAlpha=1;ctx.fillStyle='#a3a6b8';const long=to-from>86400000;
-  const label=ms=>new Date(ms).toLocaleString(undefined,long?{month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'}:{hour:'2-digit',minute:'2-digit'});
-  for(let i=0;i<3;i++){ctx.textAlign=i===0?'left':i===2?'right':'center';ctx.fillText(label(from+(to-from)*i/2),l+(right-l)*i/2,h-5);}
+const chartOptions=()=>({scale:$('offsetScale').value==='auto'?null:Number($('offsetScale').value),tolerance:Number($('offsetTolerance').value)||DEFAULT_TOLERANCE_NS,trend:$('showMedian').checked});
+function renderPlots(){
+  const options=chartOptions();
+  for(const [id,key] of [['offset-chart','ptp'],['delay-chart','delay'],['ntp-chart','ntp']]){
+    drawHistoryChart($(id),historyData,key,options);
+    if(key!=='delay'){$(key+'ScaleNote').textContent=scaleText(historyData,key,options.scale);renderQualitySummary($(key+'Stats'),historyData?.stats?.[key],options.tolerance);}
+  }
+  for(const el of document.querySelectorAll('.trend-legend'))el.hidden=!options.trend;
 }
+for(const id of ['offsetScale','offsetTolerance','showMedian'])$(id).addEventListener('change',renderPlots);
 function renderHistory(){
-  chart('offset-chart',historyData,'ptp','#57d6a0');chart('ntp-chart',historyData,'ntp','#f2c56b');chart('delay-chart',historyData,'delay','#b7a3ff');
-  if(!historyData)return;
-  const s=historyData.stats.ptp,n=historyData.stats.ntp;
-  value('ntpStats',n?.count?'NTP samples '+n.count+' · Mean '+fmtNs(n.meanNs)+' · RMS '+fmtNs(n.rmsNs)+' · Max |phase| '+fmtNs(n.maxNs):'No verified NTP phase samples');
-  value('historyInfo',String(s.count)+' valid samples · '+s.invalid+' invalid · '+(historyData.first?'Observed '+new Date(historyData.first).toLocaleString()+' – '+new Date(historyData.last).toLocaleString():'No archived data for this interval'));
-  value('ptpStats',s.count?'Mean '+fmtNs(s.meanNs)+' · RMS '+fmtNs(s.rmsNs)+' · P95 '+fmtNs(s.p95Ns)+' · P99 '+fmtNs(s.p99Ns)+' · Max |offset| '+fmtNs(s.maxNs)+' · '+s.overTarget+' > 10 µs':'No valid samples');
-  value('delayStats',s.count?'Mean '+fmtNs(s.delayMeanNs)+' · Min '+fmtNs(s.delayMinNs)+' · Max '+fmtNs(s.delayMaxNs):dash);
+  renderPlots();
+  if(!historyData){value('delayStats',dash);value('driftStats',dash);return;}
+  const s=historyData.stats.ptp;
+  value('historyInfo',String(s.count)+' valid PTP samples · '+s.invalid+' invalid · '+(historyData.first?'Observed '+new Date(historyData.first).toLocaleString()+' – '+new Date(historyData.last).toLocaleString():'No archived data for this interval'));
+  value('delayStats',s.delayMeanNs!=null?'Mean '+fmtNs(s.delayMeanNs)+' · Min '+fmtNs(s.delayMinNs)+' · Max '+fmtNs(s.delayMaxNs):dash);
   const ppm=n=>Number.isFinite(n)?number(n/1000,3,' ppm'):dash;
   value('driftStats',s.count?'Mean '+ppm(s.freqMeanPpb)+' · Min '+ppm(s.freqMinPpb)+' · Max '+ppm(s.freqMaxPpb):dash);
   rows('historyEvents',historyData.events.map(e=>[new Date(e.timestamp).toLocaleString(),(e.event||'').replaceAll('_',' '),e.kind==='sample'?'Offset '+fmtNs(e.offsetNs)+' · delay '+fmtNs(e.delayNs):typeof e.detail==='object'?JSON.stringify(e.detail):e.detail]),3);
@@ -50,7 +38,7 @@ async function loadHistory(){
   catch(e){if(e.name!=='AbortError'&&historyAbort===controller)value('historyInfo','History: '+e.message,'warn');}
   finally{if(historyAbort===controller){historyTimer=setTimeout(loadHistory,minutes<=60?10000:60000);}}
 }
-$('historyRange').addEventListener('change',()=>{historyData=null;renderHistory();for(const id of ['ptpStats','delayStats','driftStats','ntpStats'])value(id,dash);rows('historyEvents',[],3);value('historyInfo','Loading selected interval…');void loadHistory();});
+$('historyRange').addEventListener('change',()=>{historyData=null;renderHistory();rows('historyEvents',[],3);value('historyInfo','Loading selected interval…');void loadHistory();});
 $('historyExport').addEventListener('click',async()=>{
   if(!token||exportBusy)return;exportBusy=true;updateButtons();clearTimeout(historyTimer);historyAbort?.abort();historyAbort=null;
   try{const res=await fetch('/api/history.csv?minutes='+$('historyRange').value,{headers:{Authorization:'Bearer '+token}});if(!res.ok)throw Error('CSV export failed (HTTP '+res.status+'); retry shortly');const blob=await res.blob(),url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download='velvet-windows-client.csv';a.click();setTimeout(()=>URL.revokeObjectURL(url),2000);}

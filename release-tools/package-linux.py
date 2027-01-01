@@ -54,7 +54,7 @@ def build(source,component,commit,output):
         paths=[p for p in base.rglob('*') if p.is_file()]
     entries=[];payload='usr/share/velvet-open-ptp/'+component
     for path in paths:
-        if path.is_symlink() or path.suffix not in ALLOWED:raise ValueError('Unexpected component file: '+str(path))
+        if path.is_symlink() or (path.suffix not in ALLOWED and not (component=='linux-client' and path.suffix=='.py')):raise ValueError('Unexpected component file: '+str(path))
         rel=path.relative_to(base).as_posix();data=path.read_bytes()
         entries.append((payload+'/'+rel,data,0o755 if path.suffix=='.sh' else 0o644))
     for file in ('LICENSE','THIRD_PARTY.md'):
