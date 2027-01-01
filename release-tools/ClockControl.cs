@@ -139,7 +139,7 @@ namespace Velvet.Setup {
                        sc.Status == ServiceControllerStatus.StopPending ||
                        sc.Status == ServiceControllerStatus.ContinuePending ||
                        sc.Status == ServiceControllerStatus.PausePending) {
-                    if (elapsed.Elapsed > Timeout) throw new TimeoutException("Windows Time state did not settle.");
+                    if (elapsed.Elapsed > Timeout) throw new System.TimeoutException("Windows Time state did not settle.");
                     Thread.Sleep(250);
                     sc.Refresh();
                 }
@@ -157,7 +157,7 @@ namespace Velvet.Setup {
                 Arguments = "stop W32Time", UseShellExecute = false, CreateNoWindow = true,
                 RedirectStandardOutput = true, RedirectStandardError = true
             })) {
-                if (!p.WaitForExit(20000)) throw new TimeoutException("Windows Time stop request timed out.");
+                if (!p.WaitForExit(20000)) throw new System.TimeoutException("Windows Time stop request timed out.");
                 if (p.ExitCode != 0 && Running())
                     throw new InvalidOperationException("Windows Time stop request failed: " + p.StandardOutput.ReadToEnd() + p.StandardError.ReadToEnd());
             }
