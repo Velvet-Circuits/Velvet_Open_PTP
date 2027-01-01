@@ -96,3 +96,24 @@ test('HTTP loopback: read only, token, host and origin validation, malformed JSO
  assert.equal((await fetch(url+'/../secret.txt')).status,404);
  const hostStatus=await new Promise((resolve,reject)=>{const req=http.get(url,{headers:{Host:'example.com'}},res=>{res.resume();resolve(res.statusCode);});req.on('error',reject);});assert.equal(hostStatus,403);
 });
+
+test('fast initial step requires active PTP, bounded threshold and separate acknowledgement',()=>{
+  assert.equal(validateConfig({}).fastInitialSync,false);
+  const active={...config,adjustClock:true,fastInitialSync:true,fastInitialThresholdMs:100};
+  assert.throws(()=>validateConfig({...active,adjustClock:false}));
+  assert.throws(()=>validateConfig({...active,clockPolicy:'ntp-only',ntpPrimary:'time.google.com'}));
+  for(const ms of [0,49,501,100.5,'100'])assert.throws(()=>validateConfig({...active,fastInitialThresholdMs:ms}));
+  assert.throws(()=>validateConfig({...active,fastInitialSync:'true'}));
+  assert.throws(()=>checkPreflight(active,inventory,{clock:true}),/fast initial/);
+  assert.deepEqual(checkPreflight(active,inventory,{clock:true,fastStep:true}),active);
+});
+test('fast step diagnostics invalidate pre-step samples and archive the event once',()=>{
+  const records=[];const t=new Telemetry(()=>0,r=>records.push(r));
+  t.ingest('FASTSTEP status=armed threshold_ms=100');t.ingest(line);
+  assert.equal(t.snapshot().sample.valid,true);
+  t.ingest('FASTSTEP status=applied correction_ns=-200000000');
+  assert.equal(t.snapshot().sample,null);assert.equal(t.snapshot().fastStep.correction_ns,-200000000);
+  t.ingest(line);assert.equal(t.snapshot().sample.valid,true);
+  t.ingest('FASTSTEP status=applied correction_ns=-200000000');assert.equal(t.snapshot().sample.valid,true);
+  assert.equal(records.filter(r=>r.event==='fast_initial_step'&&r.detail.status==='applied').length,1);
+});

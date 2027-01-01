@@ -36,13 +36,15 @@ $null = New-Item -ItemType Directory -Force -Path $LogDirectory
 $log = Join-Path $LogDirectory ('velvet-ptp-' + (Get-Date -Format 'yyyyMMdd-HHmmss') + '-' + $PID + '.log')
 $ptpArgs = @('-b', $guid, '-g', '-h', '-i', [string]$Domain, '-x', '-D')
 if (-not $AdjustClock) { $ptpArgs += '-t' }
-@("Velvet Open PTP Windows 0.1.9-preview; domain=$Domain; monitor_only=$(-not $AdjustClock); legacy=$LegacyTimestamp",
+@("Velvet Open PTP Windows 0.1.10-preview; domain=$Domain; monitor_only=$(-not $AdjustClock); legacy=$LegacyTimestamp",
   "interface=$guid name=$($adapter[0].Name) description=$($adapter[0].InterfaceDescription) driver=$($adapter[0].DriverVersion)") | Tee-Object -FilePath $log
 Write-Host "Log: $log"
 if ($AdjustClock) { Write-Warning 'This run can adjust the system clock frequency. Stop with Ctrl+C; forced termination may leave adjustment active.' }
 $previous = $env:PTPD_LEGACY_TIMESTAMP
+$previousFast = $env:PTPD_FAST_INITIAL_STEP_MS
 $exitCode = 1
 try {
+    Remove-Item Env:PTPD_FAST_INITIAL_STEP_MS -ErrorAction SilentlyContinue
     if ($LegacyTimestamp) { $env:PTPD_LEGACY_TIMESTAMP = '1' }
     else { Remove-Item Env:PTPD_LEGACY_TIMESTAMP -ErrorAction SilentlyContinue }
     $ErrorActionPreference = 'Continue'
@@ -51,6 +53,8 @@ try {
 } finally {
     if ($null -eq $previous) { Remove-Item Env:PTPD_LEGACY_TIMESTAMP -ErrorAction SilentlyContinue }
     else { $env:PTPD_LEGACY_TIMESTAMP = $previous }
+    if ($null -eq $previousFast) { Remove-Item Env:PTPD_FAST_INITIAL_STEP_MS -ErrorAction SilentlyContinue }
+    else { $env:PTPD_FAST_INITIAL_STEP_MS = $previousFast }
     Write-Host "Log retained: $log"
 }
 exit $exitCode

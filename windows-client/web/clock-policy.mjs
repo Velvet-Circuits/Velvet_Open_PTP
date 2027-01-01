@@ -3,7 +3,7 @@
 import {isIP} from 'node:net';
 import {randomUUID} from 'node:crypto';
 
-export const POLICY_DEFAULTS=Object.freeze({clockPolicy:'ptp-only',ntpPrimary:'',ntpSecondary:'',lossSeconds:30,recoverySeconds:60});
+export const POLICY_DEFAULTS=Object.freeze({clockPolicy:'ptp-only',ntpPrimary:'',ntpSecondary:'',lossSeconds:30,recoverySeconds:60,fastInitialSync:false,fastInitialThresholdMs:100});
 export function normalizePeer(value){
   if(typeof value!=='string')throw Error('NTP server must be a hostname or IP address');
   const s=value.trim().toLowerCase().replace(/\.$/,'');
@@ -18,6 +18,8 @@ export function validatePolicy(c){
   if(c.clockPolicy!=='ptp-only'&&(!c.adjustClock||!c.ntpPrimary))throw Error('NTP policies require active clock adjustment and a trusted primary NTP peer');
   for(const [key,min,max] of [['lossSeconds',10,600],['recoverySeconds',15,600]])
     if(!Number.isInteger(c[key])||c[key]<min||c[key]>max)throw Error(key+' must be an integer from '+min+' to '+max);
+  if(typeof c.fastInitialSync!=='boolean'||!Number.isInteger(c.fastInitialThresholdMs)||c.fastInitialThresholdMs<50||c.fastInitialThresholdMs>500)throw Error('Fast initial synchronization requires a boolean and an integer threshold of 50–500 ms');
+  if(c.fastInitialSync&&(!c.adjustClock||c.clockPolicy==='ntp-only'))throw Error('Fast initial synchronization requires active PTP');
   return c;
 }
 const peers=c=>[c.ntpPrimary,c.ntpSecondary].filter(Boolean);
@@ -58,6 +60,8 @@ export class ClockPolicy {
     if(this.active||this.busy)throw Error('Clock policy already active or transitioning');
     if(ack.clock!==true||ack.ntp!==true)throw Error('Explicit PTP/NTP clock adjustment and Windows Time peer confirmation required');
     if(c.allowSharedPorts&&ack.shared!==true)throw Error('Explicit shared-port confirmation required');
+    if(c.fastInitialSync&&ack.fastStep!==true)throw Error('Explicit fast initial clock step confirmation required');
+    this.initialFastAvailable=c.fastInitialSync===true;this.activeFastAllowed=false;this.fastReacquisitionUsed=false;this.ptpAcquireLimitMs=PTP_ACQUIRE_LIMIT_MS;
     this.config={...c};this.ack={...ack};this.id=randomUUID();this.startedAt=this.now();this.cancel=false;this.ownedNtp=false;this.ntp=null;this.candidate=null;this.lastGood=null;this.activeMaster=null;this.lossSince=this.now();this.lastNtpQuery=null;this.ntpUnreadableSince=null;this.lastRetry=null;this.recoveryRequired=false;
     this.transition('starting','none','Checking trusted Windows Time configuration');
     return this.run(async()=>{
@@ -92,7 +96,7 @@ export class ClockPolicy {
     if(this.cancel||this.config.clockPolicy==='ntp-only'||this.d.native().state!=='stopped')return;
     if(this.lastRetry!==null&&this.now()-this.lastRetry<10000)return;
     this.lastRetry=this.now();this.candidate=null;
-    try{await this.d.startNative({...this.config,clockPolicy:'ptp-only',adjustClock:false},this.ack);}
+    try{await this.d.startNative({...this.config,clockPolicy:'ptp-only',adjustClock:false,fastInitialSync:false},this.ack);}
     catch(e){
       if(this.d.native().state!=='stopped')throw e;
       this.event('ptp_monitor_unavailable',String(e.message||e));
@@ -100,6 +104,7 @@ export class ClockPolicy {
     }
   }
   async enterNtp(){
+    this.initialFastAvailable=false;this.activeFastAllowed=false;
     await this.d.stopNative();this.candidate=null;
     await this.verifyStopped();
     if(this.cancel)return;
@@ -124,12 +129,14 @@ export class ClockPolicy {
     await this.verifyStopped();
     if(this.cancel)return;
     this.transition('handover','none','Windows Time stopped; starting active PTP');
-    await this.d.startNative({...this.config,clockPolicy:'ptp-only',adjustClock:true},this.ack);
+    const fast=this.initialFastAvailable===true;this.initialFastAvailable=false;this.activeFastAllowed=fast;this.fastReacquisitionUsed=false;this.ptpAcquireLimitMs=PTP_ACQUIRE_LIMIT_MS;
+    await this.d.startNative({...this.config,clockPolicy:'ptp-only',adjustClock:true,fastInitialSync:fast},this.ack);
     this.activeMaster=master;this.lastGood=null;this.ptpStarted=this.now();this.lossSince=null;
     this.lastRaw=null;
     this.transition('ptp-acquiring','ptp','PTP acquiring a valid path delay; clock correction gated by native engine');
   }
   async losePtp(reason){
+    this.initialFastAvailable=false;this.activeFastAllowed=false;
     this.transition('handover','ptp',reason);
     await this.d.stopNative();await this.verifyStopped();
     this.lossSince=this.now();this.recoveryRequired=true;this.candidate=null;this.lastRetry=null;this.activeMaster=null;this.lastGood=null;
@@ -176,11 +183,15 @@ export class ClockPolicy {
         const t=this.d.native().telemetry,now=this.now();
         if(this.phase==='ptp'||this.phase==='ptp-acquiring'){
           if(n.state==='stopped'){await this.losePtp('PTP process exited');return;}
+          if(this.activeFastAllowed&&!this.fastReacquisitionUsed&&t?.fastStep?.status==='applied'){
+            this.fastReacquisitionUsed=true;this.ptpStarted=now;this.ptpAcquireLimitMs=25000;this.lastRaw=now;this.lastGood=null;
+            this.transition('ptp-acquiring','ptp','Initial clock step applied; reacquiring delay');
+          }
           if(fresh(t)&&t.master===this.activeMaster){this.lastGood=now-t.sample.ageMs;if(this.phase==='ptp-acquiring')this.transition('ptp','ptp','PTP fresh qualified delay; disciplining clock');return;}
           if(t?.fresh&&t.state==='slv'&&t.master&&t.master!==this.activeMaster){await this.losePtp('Grandmaster changed; requalification required');return;}
           if(this.phase==='ptp-acquiring'){
             if(rawFresh(t)&&t.master===this.activeMaster)this.lastRaw=now-t.sample.ageMs;
-            if(now-this.ptpStarted>=PTP_ACQUIRE_LIMIT_MS ||
+            if(now-this.ptpStarted>=this.ptpAcquireLimitMs ||
                (this.lastRaw!==null?now-this.lastRaw>=5000||(t?.fresh&&t.state!=='slv'):now-this.ptpStarted>=PTP_FIRST_SAMPLE_MS))
               await this.losePtp('PTP acquisition timed out or master lost; releasing active writer');
           }else if(now-this.lastGood>=5000||(t?.fresh&&t.state!=='slv'))

@@ -14,7 +14,7 @@ function fixture(overrides={}){
     native:()=>n,
     startNative:async c=>{assert.equal(n.state,'stopped');if(c.adjustClock)assert.equal(w,'Stopped','PTP must not start with Windows Time running');
       if(!c.adjustClock&&failMonitor)throw Error('Adapter down');
-      actions.push(c.adjustClock?'ptp:start':'monitor:start');n={state:'running',pid:77,adjust:c.adjustClock,telemetry:{}};},
+      actions.push(c.adjustClock?'ptp:start':'monitor:start');n={state:'running',pid:77,adjust:c.adjustClock,fast:c.fastInitialSync,telemetry:{}};},
     stopNative:async()=>{if(n.state==='stopped')return;actions.push(n.adjust?'ptp:stop':'monitor:stop');if(failStopPtp)throw Error('Native stop failed');n={state:'stopped',pid:null,telemetry:{}};},
     service:async a=>{if(a==='Check'){assert.equal(w,'Stopped');assert.equal(n.state,'stopped');}
       if(a==='Start'){assert.equal(n.state,'stopped','NTP must not start with ptpd present');assert.equal(w,'Stopped');actions.push('ntp:start');w='Running';if(failStartNtp)throw Error('Lost start reply');}
@@ -24,8 +24,8 @@ function fixture(overrides={}){
   };
   const p=new ClockPolicy(d,{clock:()=>now,record:r=>records.push(r)});
   return {p,actions,records,config:{...config,...overrides},get w(){return w;},get n(){return n;},
-    async start(){await p.start(this.config,ack);},
-    async tick(ms=0,good=false,master='001122fffe334455/01'){now+=ms;n.telemetry=good?{fresh:true,state:'slv',master,sample:{sequence:++seq,valid:good!=='invalid',ageMs:0}}:{fresh:false};await p.tick();},
+    async start(){await p.start(this.config,{...ack,fastStep:true});},
+    async tick(ms=0,good=false,master='001122fffe334455/01',fastStep=null){now+=ms;n.telemetry=good?{fresh:true,state:'slv',master,sample:{sequence:++seq,valid:good!=='invalid',ageMs:0}}:{fresh:false};n.telemetry.fastStep=fastStep;await p.tick();},
     failPtpStop(){failStopPtp=true;},failNtpStop(){failStopNtp=true;},failNtpStart(){failStartNtp=true;},failMonitor(){failMonitor=true;},externalW32(){w='Running';},externalPtp(){external=true;},setStatus(x){statusData=x;}
   };
 }
@@ -138,4 +138,26 @@ test('acquisition remains bounded and loss of raw samples fails promptly',async(
 test('grandmaster change interrupts active acquisition immediately',async()=>{
   const f=fixture();await f.start();await qualify(f);await f.tick(1000,'invalid','aabbccfffe334455/01');
   assert.equal(f.p.phase,'probe');assert.equal(f.w,'Stopped');
+});
+
+test('fast step is explicit and one-shot across automatic PTP recovery',async()=>{
+  const f=fixture({fastInitialSync:true});
+  await assert.rejects(f.p.start(f.config,ack),/fast initial/);
+  await f.start();assert.equal(f.n.fast,false);await qualify(f);assert.equal(f.n.fast,true);
+  await f.tick(1000,true);
+  const marker={status:'applied',correction_ns:200000000};
+  for(let i=0;i<10;i++)await f.tick(1000,'invalid',undefined,marker);
+  assert.equal(f.p.phase,'ptp-acquiring');assert.equal(f.p.writer,'ptp');
+  await f.tick(1000,true,undefined,marker);assert.equal(f.p.phase,'ptp');
+  await f.tick(6000);assert.equal(f.p.phase,'probe');
+  for(let i=0;i<40&&f.p.writer!=='ptp';i++)await f.tick(1000,true);
+  assert.equal(f.p.writer,'ptp');assert.equal(f.n.fast,false);
+  const g=fixture({fastInitialSync:true});await reachNtp(g);
+  for(let i=0;i<18;i++)await g.tick(1000,true);assert.equal(g.n.fast,false);assert.equal(g.p.writer,'ptp');
+});
+test('post-step reacquisition extension is bounded and not repeatedly extended',async()=>{
+  const f=fixture({fastInitialSync:true});await f.start();await qualify(f);
+  const marker={status:'applied',correction_ns:-200000000};
+  for(let i=0;i<27;i++)await f.tick(1000,'invalid',undefined,marker);
+  assert.equal(f.p.writer,'none');assert.equal(f.p.phase,'probe');
 });

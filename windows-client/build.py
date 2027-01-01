@@ -11,7 +11,7 @@ import zipfile
 
 HERE = Path(__file__).resolve().parent
 REL = Path('Source/Applications/ptpd/src')
-VERSION = '0.1.9-preview'
+VERSION = '0.1.10-preview'
 ENGINE_FILES = ('arith.c', 'bmc.c', 'dep/freegetopt/getopt.c', 'dep/msg.c',
                 'dep/net.c', 'dep/net_win32.c', 'dep/servo.c', 'dep/startup.c',
                 'dep/sys.c', 'dep/sys_win32.c', 'dep/timer.c', 'display.c',
