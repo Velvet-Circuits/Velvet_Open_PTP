@@ -58,7 +58,7 @@ jobs:
           set -euo pipefail
           test "$(git -C source rev-parse HEAD)" = "$SOURCE_COMMIT"
           (cd "source/$COMPONENT"; node --test; find . -name '*.sh' -print0 | xargs -0 -r -n1 bash -n)
-          if [[ "$COMPONENT" == linux-client ]]; then (cd source/linux-client; bash test/install-runtime.test.sh); fi
+          if [[ "$COMPONENT" == linux-client ]]; then (cd source/linux-client; bash test/install-runtime.test.sh; PYTHONDONTWRITEBYTECODE=1 python -m unittest discover -s test -p 'test_*.py'); fi
           python tooling/release-tools/package-linux.py --component "$COMPONENT" --source source --commit "$SOURCE_COMMIT" --out dist
           for package in dist/*.deb; do dpkg-deb --info "$package"; dpkg-deb --contents "$package"; done
           # GitHub normalizes '~' in asset names. Normalize before hashing so the

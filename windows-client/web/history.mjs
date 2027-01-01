@@ -4,6 +4,7 @@ import fs from 'node:fs/promises';
 import {createReadStream} from 'node:fs';
 import {createInterface} from 'node:readline';
 import path from 'node:path';
+import {qualityStats,RollingMedian,addEnvelope} from './public/history-view.mjs';
 
 export const historyRanges=[10,20,60,720,1440,10080];
 export const TARGET_NS=10000;
@@ -115,7 +116,7 @@ function emptyStats(){
 function addStats(s,r){
   const n=r.offsetNs,a=Math.abs(n);
   s.count++;s.sum+=n;s.squares+=n*n;s.max=Math.max(s.max,a);s.absolute.push(a);
-  if(a>TARGET_NS)s.overTarget++;
+  if(r.source!=='ntp'&&a>TARGET_NS)s.overTarget++;
   if(Number.isFinite(r.delayNs)){
     s.delayCount++;s.delaySum+=r.delayNs;s.delayMin=s.delayMin===null?r.delayNs:Math.min(s.delayMin,r.delayNs);
     s.delayMax=s.delayMax===null?r.delayNs:Math.max(s.delayMax,r.delayNs);
@@ -126,22 +127,15 @@ function addStats(s,r){
   }
 }
 function summarize(s){
-  s.absolute.sort((a,b)=>a-b);
-  const pct=q=>s.count?s.absolute[Math.ceil(q*s.count)-1]:null;
+  const quality=qualityStats(s.absolute);
   return {count:s.count,invalid:s.invalid,meanNs:s.count?s.sum/s.count:null,rmsNs:s.count?Math.sqrt(s.squares/s.count):null,maxNs:s.count?s.max:null,
-    p95Ns:pct(.95),p99Ns:pct(.99),overTarget:s.overTarget,delayMeanNs:s.delayCount?s.delaySum/s.delayCount:null,delayMinNs:s.delayMin,delayMaxNs:s.delayMax,
+    ...quality,overTarget:s.overTarget,delayMeanNs:s.delayCount?s.delaySum/s.delayCount:null,delayMinNs:s.delayMin,delayMaxNs:s.delayMax,
     freqMeanPpb:s.freqCount?s.freqSum/s.freqCount:null,freqMinPpb:s.freqMin,freqMaxPpb:s.freqMax};
-}
-function envelope(v,n){
-  if(!v)return {minNs:n,maxNs:n,offsetNs:n,count:1};
-  v.minNs=Math.min(v.minNs,n);v.maxNs=Math.max(v.maxNs,n);v.count++;
-  if(Math.abs(n)>Math.abs(v.offsetNs))v.offsetNs=n;
-  return v;
 }
 // Exact statistics use original valid samples. Only chart points are downsampled.
 export async function summarizeHistory(records,range){
   const step=Math.max(1000,Math.ceil((range.to-range.from)/1200/1000)*1000),buckets=new Map(),stats=emptyStats(),ntpStats=emptyStats(),events=[];
-  let first=null,last=null;
+  let first=null,last=null;const ptpTrend=new RollingMedian(),ntpTrend=new RollingMedian();
   function recent(event,time){
     events.push({time,event});
     if(events.length>50){events.sort((a,b)=>a.time-b.time);events.shift();}
@@ -153,16 +147,17 @@ export async function summarizeHistory(records,range){
     if(r.kind==='event'){recent(r,time);continue;}
     if(r.kind!=='sample')continue;
     if(r.source==='ntp'){
-      if(!r.valid||!Number.isSafeInteger(r.ntpOffsetNs)){ntpStats.invalid++;continue;}
-      addStats(ntpStats,{offsetNs:r.ntpOffsetNs});
+      if(!r.valid||!Number.isSafeInteger(r.ntpOffsetNs)){ntpStats.invalid++;ntpTrend.reset();continue;}
+      addStats(ntpStats,{offsetNs:r.ntpOffsetNs,source:'ntp'});
       const idx=Math.min(Math.ceil((range.to-range.from)/step)-1,Math.floor((time-range.from)/step));
       let b=buckets.get(idx);
       if(!b){b={timestamp:new Date(range.from+idx*step).toISOString(),ptp:null,delay:null,ntp:null,session:null,segment:null,mixedSession:false};buckets.set(idx,b);}
       if(!b.ntp){b.ntpSession=r.session??null;b.ntpMixedSession=false;}else if(b.ntpSession!==(r.session??null))b.ntpMixedSession=true;
-      b.ntp=envelope(b.ntp,r.ntpOffsetNs);continue;
+      const identity=JSON.stringify([r.session??null,r.ntpServer??null]);
+      b.ntp=addEnvelope(b.ntp,r.ntpOffsetNs,time,identity,ntpTrend.add(time,r.ntpOffsetNs,identity));continue;
     }
     if(!r.valid||!Number.isSafeInteger(r.offsetNs)||!Number.isSafeInteger(r.delayNs)||r.delayNs<=0||r.delayNs>=1e9||Math.abs(r.offsetNs)>=1e9){
-      stats.invalid++;recent({...r,event:'invalid_ptp_sample'},time);continue;
+      stats.invalid++;ptpTrend.reset();recent({...r,event:'invalid_ptp_sample'},time);continue;
     }
     addStats(stats,r);
     if(Math.abs(r.offsetNs)>TARGET_NS)recent({...r,event:'offset_excursion'},time);
@@ -170,7 +165,8 @@ export async function summarizeHistory(records,range){
     let b=buckets.get(index);
     if(!b){b={timestamp:new Date(range.from+index*step).toISOString(),ptp:null,delay:null,session:r.session??null,segment:r.segment??null,mixedSession:false};buckets.set(index,b);}
     if(!b.ptp){b.session=r.session??null;b.segment=r.segment??null;}else if(b.session!==(r.session??null)||b.segment!==(r.segment??null))b.mixedSession=true;
-    b.ptp=envelope(b.ptp,r.offsetNs);b.delay=envelope(b.delay,r.delayNs);
+    const identity=JSON.stringify([r.session??null,r.segment??null,r.grandmaster??null,r.clockMode??null]);
+    b.ptp=addEnvelope(b.ptp,r.offsetNs,time,identity,ptpTrend.add(time,r.offsetNs,identity));b.delay=addEnvelope(b.delay,r.delayNs,time,identity);
   }
   return {from:new Date(range.from).toISOString(),to:new Date(range.to).toISOString(),first:first===null?null:new Date(first).toISOString(),last:last===null?null:new Date(last).toISOString(),
     bucketMs:step,points:[...buckets.entries()].sort((a,b)=>a[0]-b[0]).map(x=>x[1]),stats:{ptp:summarize(stats),ntp:summarize(ntpStats)},

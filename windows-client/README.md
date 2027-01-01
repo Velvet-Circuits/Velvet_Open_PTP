@@ -1,6 +1,6 @@
 # Velvet Open PTP — Windows client
 
-**0.1.5 development preview (source).** A native Windows PTPv2 client built from the PTPSync/ptpd engine, with the cumulative Velvet Circuits fixes and diagnostics. The native engine is unchanged from 0.1.0; the local [Windows Web UI](web/) introduced in 0.1.1 runs as a separate Node.js management process. Version 0.1.2 fixes uncertain supervisor launch handling: when a native launch or exit cannot be confirmed, management retains its lock and refuses restart rather than assuming the engine is stopped. Version 0.1.3 aligns the dashboard with the Linux client and adds persistent measurement history, selectable time ranges, exact sample statistics, events and authenticated CSV export. Version 0.1.4 adds machine-wide setup and an elevated launcher that handles Windows Time stop/restart. Version 0.1.5 adds explicit Windows Time NTP-only and PTP-preferred fallback policies with serialized writer handover. The native PTP servo is unchanged. It is not the PTPSync Windows service or its management application.
+**0.1.6 development preview (source).** A native Windows PTPv2 client built from the PTPSync/ptpd engine, with the cumulative Velvet Circuits fixes and diagnostics. The native engine is unchanged from 0.1.0; the local [Windows Web UI](web/) introduced in 0.1.1 runs as a separate Node.js management process. Version 0.1.2 fixes uncertain supervisor launch handling: when a native launch or exit cannot be confirmed, management retains its lock and refuses restart rather than assuming the engine is stopped. Version 0.1.3 aligns the dashboard with the Linux client and adds persistent measurement history, selectable time ranges, exact sample statistics, events and authenticated CSV export. Version 0.1.4 adds machine-wide setup and an elevated launcher that handles Windows Time stop/restart. Version 0.1.5 adds explicit Windows Time NTP-only and PTP-preferred fallback policies with serialized writer handover. The native PTP servo is unchanged. It is not the PTPSync Windows service or its management application.
 
 ## Web UI quick start
 
@@ -80,3 +80,5 @@ Before production use: validate power cycling/loss of the Grandmaster and physic
 ## License
 
 The build tooling, launcher and original Velvet contributions are MIT-licensed. The fetched engine and derivative sources retain their respective upstream notices and licenses (PTPSync MIT, ptpd BSD-style and freegetopt's own license); see the repository's `THIRD_PARTY.md`. The upstream sources are fetched rather than vendored in full, and the redistribution ZIP includes the applicable notice files.
+
+Version 0.1.6 aligns the precision graphs and statistics with Linux client 0.2.8; see the [Web UI documentation](web/).

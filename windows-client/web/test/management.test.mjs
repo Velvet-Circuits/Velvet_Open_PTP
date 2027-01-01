@@ -84,7 +84,7 @@ test('a pre-launch marker cannot override an acknowledged native launch',async t
 
 test('HTTP loopback: read only, token, host and origin validation, malformed JSON, allowed routes',async t=>{
  const {manager}=await fixture(t);const token='a'.repeat(64),server=createServer({manager,token,port:0});await new Promise(r=>server.listen(0,'127.0.0.1',r));t.after(()=>new Promise(r=>server.close(r)));const url=`http://127.0.0.1:${server.address().port}`,headers={'Authorization':`Bearer ${token}`,'Content-Type':'application/json'};
- assert.equal((await fetch(url+'/')).status,200);assert.equal((await fetch(url+'/app.js')).status,200);assert.equal((await fetch(url+'/api/status')).status,200);
+ assert.equal((await fetch(url+'/')).status,200);assert.equal((await fetch(url+'/app.js')).status,200);assert.equal((await fetch(url+'/history-view.mjs')).status,200);assert.equal((await fetch(url+'/api/status')).status,200);
  const post=(route,body,h=headers)=>fetch(url+route,{method:'POST',headers:h,body:JSON.stringify(body)});
  assert.equal((await post('/api/config',config,{'Content-Type':'application/json'})).status,401);assert.equal((await post('/api/config',config,{...headers,Origin:'https://example.com'})).status,403);
  assert.equal((await post('/api/config',{...config,domain:999})).status,400);assert.equal((await post('/api/config',{...config,domain:11})).status,200);assert.equal(manager.config.domain,11);
