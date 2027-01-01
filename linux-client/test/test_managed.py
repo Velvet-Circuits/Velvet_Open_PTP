@@ -5,7 +5,8 @@ import tempfile
 import unittest
 import json
 import datetime
-from unittest.mock import patch
+from unittest.mock import patch, call
+from types import SimpleNamespace
 
 spec = importlib.util.spec_from_file_location("managed", pathlib.Path(__file__).resolve().parents[1] / "managed.py")
 m = importlib.util.module_from_spec(spec)
@@ -151,6 +152,45 @@ class ManagedTests(unittest.TestCase):
         o.guard=blocked
         with self.assertRaisesRegex(RuntimeError,'external clock'):o.switch('ntp')
         self.assertIsNone(o.process);self.assertIsNone(o.source)
+
+    def test_chronyc_private_socket_compatible_arguments(self):
+        account=SimpleNamespace(pw_uid=123,pw_gid=124)
+        tracking='Reference ID : A29FC801 (162.159.200.1)\nStratum : 4\nSystem time : 0.000123456 seconds slow of NTP time\nLast offset : -0.000001 seconds\nRoot delay : 0.001 seconds\nRoot dispersion : 0.0001 seconds\nLeap status : Normal\n'
+        sources='^* 162.159.200.1 3 6 377 12 -23us\n'
+        with patch.object(m.subprocess,'run',side_effect=[
+                SimpleNamespace(returncode=0,stdout=tracking,stderr=''),
+                SimpleNamespace(returncode=0,stdout=sources,stderr='')]) as run:
+            v=m.query_ntp(account)
+        self.assertTrue(v['synchronized'])
+        self.assertEqual(v['server'],'162.159.200.1')
+        socket_path=str(m.RUN/'chrony'/'chronyd.sock')
+        expected=dict(text=True,capture_output=True,timeout=3,
+                      env={**m.os.environ,'LC_ALL':'C'},user=123,group=124,extra_groups=[])
+        self.assertEqual(run.call_args_list,[
+            call(['/usr/bin/chronyc','-n','-h',socket_path,'tracking'],**expected),
+            call(['/usr/bin/chronyc','-n','-h',socket_path,'sources'],**expected)])
+
+    def test_managed_unit_can_signal_privilege_dropped_writer(self):
+        unit=pathlib.Path(__file__).resolve().parents[1]/'deploy'/'velvet-ptp-client.service'
+        capabilities=next(line.split('=',1)[1].split() for line in unit.read_text().splitlines()
+                          if line.startswith('CapabilityBoundingSet='))
+        self.assertIn('CAP_KILL',capabilities)
+        self.assertNotIn('CAP_SYS_ADMIN',capabilities)
+
+    def test_failed_signal_keeps_handover_blocked(self):
+        class Fake:
+            returncode=None
+            def poll(self):return self.returncode
+            def terminate(self):raise PermissionError('Operation not permitted')
+        starts=[]
+        def start(source):starts.append(source);return Fake()
+        owner=m.ClockOwner(m.terminate,lambda:None,start,lambda *args:None)
+        owner.switch('ntp')
+        with self.assertRaisesRegex(RuntimeError,'could not be stopped'):
+            owner.switch('ptp')
+        self.assertEqual(starts,['ntp'])
+        self.assertEqual(owner.source,'ntp')
+        self.assertIsNotNone(owner.process)
 
     def test_ntp_tracking_requires_fresh_selected_source(self):
         tracking='Reference ID : C0A81814 (192.168.24.20)\nStratum : 3\nSystem time : 0.000123456 seconds slow of NTP time\nLast offset : -0.000001 seconds\nRoot delay : 0.001 seconds\nRoot dispersion : 0.0001 seconds\nLeap status : Normal\n'

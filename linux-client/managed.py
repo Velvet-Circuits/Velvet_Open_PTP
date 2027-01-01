@@ -331,7 +331,7 @@ def prepare_ntp_directory(account):
 def query_ntp(account):
     socket_path = RUN/'chrony'/'chronyd.sock'
     def query(verb):
-        result = subprocess.run(['/usr/bin/chronyc', '-n', '-w', '-h', str(socket_path), verb],
+        result = subprocess.run(['/usr/bin/chronyc', '-n', '-h', str(socket_path), verb],
                                 text=True, capture_output=True, timeout=3,
                                 env={**os.environ, 'LC_ALL':'C'}, user=account.pw_uid,
                                 group=account.pw_gid, extra_groups=[])
@@ -499,9 +499,10 @@ def hybrid_engine(p):
                 except (OSError, RuntimeError, subprocess.TimeoutExpired) as exc:
                     error = 'NTP telemetry unavailable: '+str(exc)[:200]
                     if time.monotonic()-ntp_last_ok >= 15:
+                        print(error + '; stopping NTP writer before retry.', file=sys.stderr, flush=True)
+                        history.event('ntp_monitor_unavailable', {'error':error})
                         owner.switch(None)
                         retry['ntp'] = time.monotonic()+30
-                        history.event('ntp_monitor_unavailable', {'error':error})
             ntp_state = (ntp.get('server'),ntp.get('synchronized')) if ntp else None
             if ntp_state != prior_ntp:
                 history.event('ntp_source_state_changed', {'server':ntp_state[0] if ntp_state else None,'synchronized':ntp_state[1] if ntp_state else False});prior_ntp=ntp_state
