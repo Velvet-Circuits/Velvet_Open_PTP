@@ -3,6 +3,10 @@ import assert from 'node:assert/strict';
 import {defaults,renderProfile,validateProfile,parsePmc,summarize,parseTimestampCaps,parseSystemServo,statusOf} from '../model.mjs';
 import {createServer} from '../server.mjs';
 import {once} from 'node:events';
+import {mkdtemp,writeFile,rm} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {rangeFor,readHistory,summarizeHistory,csvRow} from '../history.mjs';
 const profile={...defaults,interface:'enp4s0'};
 const pmc=`a-1 seq 0 RESPONSE MANAGEMENT PORT_DATA_SET
  portState SLAVE
@@ -68,4 +72,30 @@ test('local dashboard and validation API using synthetic fixture', async()=>{
   assert.equal((await admin('arbitrary',{})).status,405);
   assert.deepEqual(await (await admin('service',{action:'start'})).json(),{action:'service',data:{action:'start'}});
  }finally{server.close();server.closeAllConnections();await once(server,'close');}
+});
+test('persistent history retains extrema, statistics, events and native CSV rows',async()=>{
+ const dir=await mkdtemp(join(tmpdir(),'velvet-history-'));
+ const now=Date.now(),range=rangeFor('10',now),stamp=new Date(now-3000).toISOString();
+ const rows=[{kind:'sample',source:'ptp',timestamp:stamp,offsetNs:-21000,delayNs:4400,servoState:2},
+  {kind:'sample',source:'ptp',timestamp:stamp,offsetNs:45000,delayNs:4500,servoState:2},
+  {kind:'sample',source:'system',timestamp:stamp,offsetNs:220,delayNs:2700,servoState:2},
+  {kind:'event',timestamp:stamp,event:'grandmaster_lost',detail:{from:'a',to:null}}];
+ try{
+  await writeFile(join(dir,stamp.slice(0,13)+'.jsonl'),rows.map(JSON.stringify).join('\n')+'\n{"incomplete":');
+  const result=await summarizeHistory(readHistory(dir,range),range);
+  assert.equal(result.stats.ptp.count,2);assert.equal(result.stats.ptp.overTarget,2);
+  assert.equal(result.stats.ptp.maxNs,45000);assert.equal(result.stats.ptp.delayMeanNs,4450);
+  assert.equal(result.points[0].ptp.minNs,-21000);assert.equal(result.points[0].ptp.maxNs,45000);
+  assert.equal(result.stats.system.count,1);assert.equal(result.events.length,3);
+  assert.match(csvRow(rows[0]),/,-21000,,ptp,4400,2/);
+  assert.throws(()=>rangeFor('999999'));
+  const snap={timestamp:new Date().toISOString(),ptp:summarize(parsePmc(pmc)),systemServo:null,services:[],errors:[],status:'PHC tracking'};
+  const server=createServer({managedProfileFn:async()=>({...profile,syncSystemClock:true}),managedCollectFn:async()=>snap,historyDir:dir,pollMs:50000});
+  server.listen(0,'127.0.0.1');await once(server,'listening');const addr='http://127.0.0.1:'+server.address().port;
+  try{
+   const data=await (await fetch(addr+'/api/history?minutes=10')).json();assert.equal(data.persistent,true);assert.equal(data.stats.ptp.count,2);
+   const csv=await (await fetch(addr+'/api/history.csv?minutes=10')).text();assert.match(csv,/grandmaster_lost/);assert.match(csv,/,-21000,,ptp/);
+   assert.equal((await fetch(addr+'/api/history?minutes=999999')).status,400);
+  }finally{server.close();server.closeAllConnections();await once(server,'close');}
+ }finally{await rm(dir,{recursive:true,force:true});}
 });

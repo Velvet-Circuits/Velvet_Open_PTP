@@ -3,6 +3,8 @@ import importlib.util
 import pathlib
 import tempfile
 import unittest
+import json
+import datetime
 from unittest.mock import patch
 
 spec = importlib.util.spec_from_file_location("managed", pathlib.Path(__file__).resolve().parents[1] / "managed.py")
@@ -25,6 +27,32 @@ a-0 seq 5 RESPONSE MANAGEMENT TIME_PROPERTIES_DATA_SET
  leap59 0"""
 
 class ManagedTests(unittest.TestCase):
+    def test_native_telemetry_and_events_persist(self):
+        ptp=m.parse_sample('ptp','ptp4l[12.345]: master offset -195312 s2 freq +59773 path delay 1924')
+        system=m.parse_sample('system','phc2sys[12.456]: CLOCK_REALTIME phc offset 272670 s2 freq +107679 delay 2798')
+        self.assertEqual((ptp['offsetNs'],ptp['delayNs'],ptp['monotonicSec']),(-195312,1924,12.345))
+        self.assertTrue(system['outsideTarget'])
+        self.assertEqual(system['servoState'],2)
+        self.assertIsNone(m.parse_sample('system','waiting for ptp4l'))
+        with tempfile.TemporaryDirectory() as d:
+            path=pathlib.Path(d)
+            old=path/((datetime.datetime.now(datetime.timezone.utc).date()-datetime.timedelta(days=9)).isoformat()+'T00.jsonl')
+            old.write_text('old')
+            untouched=path/'not-telemetry.jsonl';untouched.write_text('keep')
+            writer=m.Telemetry(P,path)
+            writer.event('grandmaster_acquired',{'to':'a'})
+            writer.sample(ptp);writer.sample(system);writer.close()
+            self.assertIsNone(writer.error)
+            self.assertFalse(old.exists());self.assertTrue(untouched.exists())
+            records=[json.loads(line) for f in path.glob('????-??-??T??.jsonl') for line in f.read_text().splitlines()]
+            self.assertEqual([x['kind'] for x in records],['event','sample','sample'])
+            self.assertEqual(records[1]['domain'],10)
+            self.assertEqual(records[1]['session'],records[2]['session'])
+            # A second service session appends instead of truncating the archive.
+            second=m.Telemetry(P,path);second.sample(system);second.close()
+            records=[json.loads(line) for f in path.glob('????-??-??T??.jsonl') for line in f.read_text().splitlines()]
+            self.assertEqual(len(records),4);self.assertNotEqual(records[2]['session'],records[3]['session'])
+
     def test_new_and_legacy_timestamp_caps(self):
         output = "Capabilities:\n hardware-transmit\n software-transmit\n hardware-receive\n software-receive\n hardware-raw-clock\nHardware timestamp provider index: 0\nHardware timestamp provider qualifier: Precise (IEEE 1588 quality)\nHardware timestamp source: MAC"
         self.assertEqual(m.parse_timestamp_caps(output), {"hardware":True,"software":True,"phc":0})

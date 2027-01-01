@@ -1,4 +1,4 @@
-# Velvet Open PTP Linux Client — v0.2.3 managed development preview
+# Velvet Open PTP Linux Client — v0.2.4 managed development preview
 
 MIT-licensed client dashboard and configuration generator for LinuxPTP. Target: Ubuntu 24.04 and 26.04, initially a single-interface ordinary clock. LinuxPTP and ethtool are separate system dependencies; they are not redistributed. The client can work independently of the Grandmaster and Windows component.
 
@@ -39,7 +39,10 @@ v0.2.3 also supports the observed Ubuntu 26.04 phc2sys package profile that incl
 - Separate PHC-to-Grandmaster estimate and recent UTC-adjusted CLOCK_REALTIME servo sample for hardware timestamping. Software mode reports the PTP engine's system-clock estimate directly.
 - Interface discovery and reported hardware/software timestamp capabilities.
 - Configurable client-only profile, validated and downloadable from the UI, plus authenticated managed application, start/stop/restart and opt-in boot startup.
-- Rolling history (up to 720 polls in memory), graph, PTP RMS / maximum magnitude over the displayed window, CSV export and diagnostics.
+- Persistent managed-engine archive in `/var/lib/velvet-ptp-client`, independent of the dashboard. Each native `ptp4l` and `phc2sys` servo sample is written once (normally 1 Hz with the default profile), including signed offset, delay, frequency, servo state, interface, domain, and service session. The monitor-only mode retains its bounded volatile history.
+- History ranges: 10 minutes, 20 minutes, 1 hour, 12 hours, 24 hours, and 7 days. The graph uses time-based buckets preserving both extrema; RMS, max, P95/P99 absolute offsets and excursion counts use the original samples in the selected range. A gap represents absent telemetry, not a zero offset.
+- CSV contains original records, including independent PTP and system-servo samples (separate source rows rather than falsely time-aligned pairs), anomaly flags for absolute offsets above 10 µs, port/Grandmaster changes, service events and session IDs. It exports the selected range, not only the plotted points. PHC and system-servo offsets are different measurements, not independently verified end-to-end accuracy.
+- Archive retention: seven complete UTC days plus the current day; hourly files are capped at 16 MiB. A bounded non-blocking queue protects clock supervision from slow storage. A failed write, full queue, or storage cap is reported in Diagnostics; the clock continues operating. The archive begins with this version: existing journal entries are not imported automatically.
 - The 10 microsecond status is a threshold on reported offsets, not a measured absolute accuracy or certification. In hardware mode the sum of absolute reported PTP and system servo offsets is used as a conservative indicator, not a simultaneous calibrated measurement.
 
 ## Install and start the dashboard
@@ -125,6 +128,10 @@ Stopping does not restore a previous clock value or time service. Restore the or
 
 ## Limits and next milestone
 
-This is a development preview. It has parser, API, runtime-selection and privileged-profile/control unit tests. Real Ubuntu hardware, APT installation, AppArmor, systemd activation and reboot validation remain required. No automatic migration of existing clock services, persistent history, Internet-facing management, standards-certified failover/leap handling or Debian package yet. Before using permanent system clock discipline, independently validate lost Sync/Announce, restart, both timestamp modes, UTC properties and absolute accuracy. The specific setting combinations do not assert AES67/SMPTE/gPTP compliance.
+This is a development preview. It has parser, API, runtime-selection, telemetry and privileged-profile/control unit tests. Real Ubuntu hardware, APT installation, AppArmor, systemd activation, persistent storage under systemd and reboot validation remain required. No automatic migration of existing clock services, automatic NTP failover, Internet-facing management, standards-certified failover/leap handling or Debian package yet. Before using permanent system clock discipline, independently validate lost Sync/Announce, restart, both timestamp modes, UTC properties and absolute accuracy. The specific setting combinations do not assert AES67/SMPTE/gPTP compliance.
+
+## Proposed NTP fallback (not active in this version)
+
+Mobile encoders may encounter networks with no PTP Grandmaster. An opt-in PTP-preferred time-source policy could use a configured local NTP server through Chrony, return to a validated PTP Grandmaster only after a stable acquisition interval, and report PTP, NTP, acquisition or unsynchronized/holdover explicitly. Only one process may discipline `CLOCK_REALTIME` at any time. A later implementation must validate both the handover and the return to PTP, avoid clock steps, handle unreachable NTP and loss of PTP, and never allow fallback to silently bypass an administrator's selected policy. The present PTP-only profile and conflict protection remain unchanged.
 
 See the LinuxPTP manuals: https://www.linuxptp.org/documentation/ptp4l/ , https://www.linuxptp.org/documentation/pmc/ and https://www.linuxptp.org/documentation/phc2sys/ .

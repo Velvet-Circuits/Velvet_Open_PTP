@@ -37,6 +37,6 @@ export async function managedSnapshot(profile){
   if(raw.softwareFreeRunning)status='Software monitor only — clock not disciplined';
   else if(profile.timestamping==='hardware'&&!profile.syncSystemClock&&ptp.tracking)status='PHC tracking — system disabled';
   else if(profile.syncSystemClock&&!raw.gmVerified)status='Grandmaster time properties unverified';
-  const errors=[raw.error,!raw.gmVerified?'Grandmaster identity, domain or time properties not yet verified.':null,profile.syncSystemClock&&profile.timestamping==='hardware'&&!systemServo?'Waiting for verified GM and a fresh system-clock servo sample.':null].filter(Boolean);
+  const errors=[raw.error,raw.historyError,!raw.gmVerified?'Grandmaster identity, domain or time properties not yet verified.':null,profile.syncSystemClock&&profile.timestamping==='hardware'&&!systemServo?'Waiting for verified GM and a fresh system-clock servo sample.':null].filter(Boolean);
   return {timestamp:raw.timestamp,mode:profile.timestamping,ptp,systemServo,services:[],status,errors,managed:true};
 }

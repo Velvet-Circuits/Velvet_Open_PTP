@@ -16,6 +16,11 @@ import tempfile
 import threading
 import time
 
+# The service runs Python in isolated mode. Only the installed, root-owned
+# application directory is added for our telemetry module.
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+from telemetry import Telemetry, parse_sample
+
 CONFIG = pathlib.Path("/etc/velvet-ptp-client")
 PROFILE = CONFIG / "profile.json"
 TOKEN = CONFIG / "admin-token"
@@ -245,28 +250,39 @@ def engine():
     child, servo, sample, candidate, stable = None, None, None, None, 0
     generation = 0
     lock = threading.Lock()
-    def capture(stream, gen):
+    history = Telemetry(p)
+    history.event('engine_started', {'syncSystemClock': p['syncSystemClock'], 'syncInterval': p['sync']})
+    previous_gm, previous_port = None, None
+    def capture(stream, source, gen=None):
         nonlocal sample
         for line in stream:
             print(line.rstrip(), flush=True)
-            match = re.search(r"\bCLOCK_REALTIME\b.*?\boffset\s+([+-]?\d+)\s+s(\d+)\s+freq\s+([+-]?\d+)", line)
-            if match:
+            parsed = parse_sample(source, line)
+            if parsed:
+                if source == 'ptp':
+                    history.sample(parsed)
+                    continue
                 with lock:
                     if generation == gen:
-                        sample = {"offsetNs": int(match[1]), "servoState": int(match[2]), "freqPpb": int(match[3]), "timestamp": now()}
+                        sample = parsed
+                        history.sample(parsed)
         stream.close()
     def stop_servo():
         nonlocal servo, sample, generation
         with lock:
             generation += 1
             sample = None
-        terminate(servo)
+        if servo is not None:
+            terminate(servo)
+            history.event('system_servo_stopped')
         servo = None
     def start_ptp(free=False):
         for filename in ("ptp4l", "ptp4lro"):
             (RUN/filename).unlink(missing_ok=True)
         path.write_text(render(p, free))
-        proc = subprocess.Popen(["/usr/sbin/ptp4l", "-f", str(path), "-m"])
+        proc = subprocess.Popen(["/usr/sbin/ptp4l", "-f", str(path), "-m"], stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT, text=True, bufsize=1)
+        threading.Thread(target=capture, args=(proc.stdout, 'ptp'), daemon=True).start()
         until = time.monotonic() + 10
         while time.monotonic() < until and not stopping.is_set():
             if proc.poll() is not None:
@@ -295,6 +311,15 @@ def engine():
             except (OSError, RuntimeError, subprocess.TimeoutExpired) as exc:
                 error = str(exc)[:350]
             gm = gm_ready(text, p, acquiring=software_free)
+            ports = parse_pmc(text).get('PORT_DATA_SET', [])
+            port = ports[0].get('portState') if len(ports) == 1 else None
+            if port != previous_port:
+                history.event('port_state_changed', {'from': previous_port, 'to': port})
+                previous_port = port
+            if gm != previous_gm:
+                event = 'grandmaster_changed' if gm and previous_gm else 'grandmaster_acquired' if gm else 'grandmaster_lost'
+                history.event(event, {'from': previous_gm, 'to': gm})
+                previous_gm = gm
             if p["timestamping"] == "software" and not software_free:
                 # During the one-time acquisition window, allow an uncalibrated
                 # port only if the same validated GM/time properties are visible,
@@ -315,7 +340,8 @@ def engine():
                 if p["timestamping"] == "hardware" and servo is None:
                     servo = subprocess.Popen(["/usr/sbin/phc2sys", "-a", "-r", "-n", str(p["domain"]), "-z", str(RUN/"ptp4l"),
                                                "-F", "0", "-S", "0", "-x", "-m"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1)
-                    threading.Thread(target=capture, args=(servo.stdout, generation), daemon=True).start()
+                    history.event('system_servo_started', {'grandmaster': gm})
+                    threading.Thread(target=capture, args=(servo.stdout, 'system', generation), daemon=True).start()
                 elif software_free:
                     # The administrator explicitly authorized system clock
                     # slew. Restart software ptp4l after validating the GM.
@@ -328,11 +354,16 @@ def engine():
                 fresh_sample = sample
             atomic_json(RUN/"status.json", {"timestamp": now(), "pmc": text, "systemServo": fresh_sample,
                         "gmVerified": bool(gm), "servoRunning": servo is not None,
-                        "softwareFreeRunning": software_free, "error": error, "profile": p})
+                        "softwareFreeRunning": software_free, "error": error, "historyError": history.error, "profile": p})
             stopping.wait(2)
+    except Exception as exc:
+        history.event('engine_error', str(exc)[:300])
+        raise
     finally:
         stop_servo()
         terminate(child)
+        history.event('engine_stopped')
+        history.close()
         (RUN/"status.json").unlink(missing_ok=True)
 
 class Handler(socketserver.StreamRequestHandler):

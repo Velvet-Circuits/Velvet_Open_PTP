@@ -25,7 +25,7 @@ for target in /opt/velvet-open-ptp "$dest" "$dest/public" "$config"; do
   fi
 done
 install -d -m 0755 "$dest" "$dest/public" "$config"
-for file in managed.py server.mjs monitor.mjs model.mjs admin.mjs package.json; do
+for file in managed.py telemetry.py server.mjs monitor.mjs model.mjs admin.mjs history.mjs package.json; do
   [[ ! -L "$dest/$file" ]] || die "Unexpected symlink: $dest/$file"
   install -o root -g root -m 0644 "$src/$file" "$dest/$file"
 done

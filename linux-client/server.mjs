@@ -2,20 +2,31 @@
 import http from 'node:http';
 import {readFile} from 'node:fs/promises';
 import {pathToFileURL} from 'node:url';
+import {Readable} from 'node:stream';
+import {pipeline} from 'node:stream/promises';
 import {collect,discoverInterfaces} from './monitor.mjs';
 import {defaults,renderProfile} from './model.mjs';
 import {managementAvailable,adminRequest,getManagedProfile,managedSnapshot} from './admin.mjs';
+import {historyDirectory,rangeFor,readHistory,summarizeHistory,csvHeader,csvRow} from './history.mjs';
 const assets={'/':['index.html','text/html'], '/app.js':['app.js','text/javascript'], '/style.css':['style.css','text/css']};
-export function createServer({settings={domain:10,mode:'hardware'},collectFn=collect,discoverFn=discoverInterfaces,pollMs=5000,adminFn=adminRequest,managedProfileFn=getManagedProfile,managedCollectFn=managedSnapshot,adminAvailableFn=managementAvailable}={}){
+export function createServer({settings={domain:10,mode:'hardware'},collectFn=collect,discoverFn=discoverInterfaces,pollMs=1000,adminFn=adminRequest,managedProfileFn=getManagedProfile,managedCollectFn=managedSnapshot,adminAvailableFn=managementAvailable,historyDir=historyDirectory}={}){
   let snapshot=null,history=[],error=null,closed=false,timer;
   let liveSettings=settings,lastSample=null,profileKey='';
-  async function poll(){try{const profile=await managedProfileFn();const key=profile?JSON.stringify(profile):'';if(key!==profileKey){history=[];lastSample=null;profileKey=key;}liveSettings=profile?{domain:profile.domain,mode:profile.timestamping,managed:true}:settings;snapshot=profile?await managedCollectFn(profile):await collectFn(settings);error=null;if(snapshot.timestamp!==lastSample){history.push({timestamp:snapshot.timestamp,offsetNs:snapshot.ptp.offsetNs,systemOffsetNs:snapshot.systemServo?.offsetNs??null});lastSample=snapshot.timestamp;}if(history.length>720)history.shift();}catch(e){snapshot=null;error=String(e.message).slice(0,300);history.push({timestamp:new Date().toISOString(),offsetNs:null,systemOffsetNs:null});if(history.length>720)history.shift();}finally{if(!closed)timer=setTimeout(poll,pollMs);}}
+  async function poll(){try{const profile=await managedProfileFn();const key=profile?JSON.stringify(profile):'';if(key!==profileKey){history=[];lastSample=null;profileKey=key;}liveSettings=profile?{domain:profile.domain,mode:profile.timestamping,managed:true}:settings;snapshot=profile?await managedCollectFn(profile):await collectFn(settings);error=null;
+      // The managed engine archives native servo samples independently of the web service.
+      if(!profile&&snapshot.timestamp!==lastSample){history.push(snapshot);lastSample=snapshot.timestamp;if(history.length>720)history.shift();}
+    }catch(e){snapshot=null;error=String(e.message).slice(0,300);}finally{if(!closed)timer=setTimeout(poll,liveSettings.managed?pollMs:Math.max(pollMs,5000));}}
+  function* monitorRecords(range){for(const s of history){const t=Date.parse(s.timestamp);if(t<range.from||t>range.to)continue;
+    if(Number.isFinite(s.ptp?.offsetNs))yield {kind:'sample',source:'ptp',timestamp:s.timestamp,offsetNs:s.ptp.offsetNs,delayNs:s.ptp.pathDelayNs,domain:s.ptp.domain,timestamping:s.mode};
+    if(Number.isFinite(s.systemServo?.offsetNs))yield {kind:'sample',source:'system',timestamp:s.systemServo.timestamp??s.timestamp,...s.systemServo};
+  }}
+  const records=range=>liveSettings.managed?readHistory(historyDir,range):monitorRecords(range);
   const server=http.createServer(async(req,res)=>{
     const send=(code,type,data)=>{res.writeHead(code,{'Content-Type':type+'; charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Content-Security-Policy':"default-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'"});res.end(data);};
     const json=(code,value)=>send(code,'application/json',JSON.stringify(value));
     // Localhost only; prevent DNS rebinding and cross-origin POSTs.
     if(!/^127\.0\.0\.1(?::\d+)?$/.test(req.headers.host??''))return json(403,{error:'Use 127.0.0.1 or an SSH tunnel.'});
-    const path=new URL(req.url,'http://127.0.0.1').pathname;
+    const url=new URL(req.url,'http://127.0.0.1'),path=url.pathname;
     try{
       if(req.method==='GET'&&path==='/api/admin/info')return json(200,{enabled:await adminAvailableFn()});
       if(req.method==='POST'&&['/api/admin/status','/api/admin/apply','/api/admin/service'].includes(path)){
@@ -33,14 +44,23 @@ export function createServer({settings={domain:10,mode:'hardware'},collectFn=col
         return json(200,{config:renderProfile(JSON.parse(body))});
       }
       if(req.method!=='GET')return json(405,{error:'Method not allowed'});
-      if(path==='/api/status')return json(200,{version:'0.2.3',settings:liveSettings,snapshot,error,pollMs});
-      if(path==='/api/history')return json(200,history);
-      if(path==='/api/history.csv')return send(200,'text/csv','timestamp,ptp_offset_ns,system_servo_offset_ns\n'+history.map(x=>[x.timestamp,x.offsetNs??'',x.systemOffsetNs??''].join(',')).join('\n'));
+      if(path==='/api/status')return json(200,{version:'0.2.4',settings:liveSettings,snapshot,error,pollMs});
+      if(path==='/api/history'){
+        const range=rangeFor(url.searchParams.get('minutes'));
+        return json(200,{...await summarizeHistory(records(range),range),persistent:!!liveSettings.managed});
+      }
+      if(path==='/api/history.csv'){
+        const range=rangeFor(url.searchParams.get('minutes'));
+        const archive=records(range);
+        async function* csv(){yield csvHeader;for await(const r of archive)yield csvRow(r);}
+        res.writeHead(200,{'Content-Type':'text/csv; charset=utf-8','Content-Disposition':'attachment; filename="velvet-linux-client.csv"','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'});
+        await pipeline(Readable.from(csv()),res);return;
+      }
       if(path==='/api/interfaces')return json(200,await discoverFn());
       if(path==='/api/defaults')return json(200,defaults);
       if(Object.hasOwn(assets,path)){const [name,type]=assets[path];return send(200,type,await readFile(new URL('./public/'+name,import.meta.url)));}
       return json(404,{error:'Not found'});
-    }catch(e){return json(400,{error:String(e.message).slice(0,300)});}
+    }catch(e){if(res.headersSent){res.destroy();return;}return json(400,{error:String(e.message).slice(0,300)});}
   });
   server.on('close',()=>{closed=true;clearTimeout(timer);});
   void poll();return server;
