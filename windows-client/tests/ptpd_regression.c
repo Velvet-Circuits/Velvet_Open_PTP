@@ -116,7 +116,7 @@ static void test_aligned_delay(void)
     e2eRequest(&p, 4, 101000000000LL, 1000);
     e2eAdd(&p, 102000000000LL, 75000000, 2000);
     CHECK(e2eResponse(&p, 4, -74932000, 2001));
-    CHECK(e2eTake(&p, 2001, &delay)==E2E_INVALID);
+    CHECK(e2eTake(&p, 2001, &delay)==E2E_NO_BRACKET);
 }
 static void test_acquisition_gate(void)
 {

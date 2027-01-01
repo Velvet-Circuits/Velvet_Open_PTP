@@ -947,10 +947,17 @@ new file mode 100644
 diff --git a/Source/Applications/ptpd/src/protocol.c b/Source/Applications/ptpd/src/protocol.c
 --- a/Source/Applications/ptpd/src/protocol.c
 +++ b/Source/Applications/ptpd/src/protocol.c
-@@ -67,6 +67,211 @@
+@@ -67,6 +67,225 @@
  
  void addForeign(Octet*,MsgHeader*,PtpClock*);
  
++/* Local system timestamps are UTC. Protocol arithmetic uses the selected
++ * master's time scale; use the same conversion for RX and local TX. */
++static void localUtcToPtp(TimeInternal *time, const PtpClock *clock)
++{
++    time->seconds += clock->currentUtcOffset;
++}
++
 +#if defined(__WIN32__)
 +/* Use monotonic time: the system clock may be stepped by PTP. */
 +static ULONGLONG listeningSince;
@@ -965,6 +972,7 @@ diff --git a/Source/Applications/ptpd/src/protocol.c b/Source/Applications/ptpd/
 +static RxPairCache pairCache;
 +static PortIdentity pairParent;
 +static UInteger8 pairDomain;
++static Integer16 pairUtcOffset;
 +static int pairParentValid;
 +
 +static int64_t e2eNs(const TimeInternal *t)
@@ -988,10 +996,11 @@ diff --git a/Source/Applications/ptpd/src/protocol.c b/Source/Applications/ptpd/
 +    clearE2eDelay(clock);
 +}
 +
-+/* A changed parent in the same port state also invalidates cached halves. */
++/* Parent, domain or UTC-offset changes invalidate cached timestamps. */
 +static void selectPairParent(PtpClock *clock)
 +{
 +    if (!pairParentValid || pairDomain != clock->domainNumber ||
++        pairUtcOffset != clock->currentUtcOffset ||
 +        pairParent.portNumber != clock->parentPortIdentity.portNumber ||
 +        memcmp(pairParent.clockIdentity, clock->parentPortIdentity.clockIdentity,
 +               CLOCK_IDENTITY_LENGTH) != 0) {
@@ -999,6 +1008,7 @@ diff --git a/Source/Applications/ptpd/src/protocol.c b/Source/Applications/ptpd/
 +        clearE2eDelay(clock);
 +        pairParent = clock->parentPortIdentity;
 +        pairDomain = clock->domainNumber;
++        pairUtcOffset = clock->currentUtcOffset;
 +        pairParentValid = 1;
 +    }
 +}
@@ -1041,8 +1051,12 @@ diff --git a/Source/Applications/ptpd/src/protocol.c b/Source/Applications/ptpd/
 +        }
 +    } else if (result == E2E_NEGATIVE)
 +        INFO("updateDelay rejected negative or zero aligned E2E path delay\n");
-+    else
-+        INFO("E2EDIAG incomplete, stale or excessive E2E exchange discarded\n");
++    else if (result == E2E_NO_BRACKET)
++        INFO("E2EDIAG request predates Sync bracket; discarded (utcOffset=%d s)\n", (int)clock->currentUtcOffset);
++    else if (result == E2E_EXPIRED)
++        INFO("E2EDIAG stale E2E exchange discarded\n");
++    else if (result == E2E_EXCESSIVE)
++        INFO("E2EDIAG excessive E2E path delay discarded\n");
 +}
 +
 +static void observeE2eSync(RunTimeOpts *opts, PtpClock *clock,
@@ -1159,7 +1173,7 @@ diff --git a/Source/Applications/ptpd/src/protocol.c b/Source/Applications/ptpd/
  /* loop forever. doState() has a switch for the actions and events to be
     checked for 'port_state'. the actions and events may or may not change
     'port_state' by calling toState(), but once they are done we loop around
-@@ -87,6 +292,22 @@
+@@ -87,6 +306,22 @@
          else if(!doInit(rtOpts, ptpClock))
              return;
          
@@ -1182,7 +1196,7 @@ diff --git a/Source/Applications/ptpd/src/protocol.c b/Source/Applications/ptpd/
          if(ptpClock->message_activity)
              DBGV("activity\n");
          /* else */
-@@ -101,6 +322,9 @@
+@@ -101,6 +336,9 @@
      
      ptpClock->message_activity = TRUE;
      
@@ -1192,7 +1206,7 @@ diff --git a/Source/Applications/ptpd/src/protocol.c b/Source/Applications/ptpd/
      /* leaving state tasks */
      switch(ptpClock->portState)
      {
-@@ -165,6 +389,9 @@
+@@ -165,6 +403,9 @@
                 (pow(2,ptpClock->logAnnounceInterval)), 
                 ptpClock->itimer);
          ptpClock->portState = PTP_LISTENING;
@@ -1202,7 +1216,7 @@ diff --git a/Source/Applications/ptpd/src/protocol.c b/Source/Applications/ptpd/
          break;
  
      case PTP_MASTER:
-@@ -249,7 +476,14 @@
+@@ -249,7 +490,14 @@
      /* initialize networking */
      netShutdown(&ptpClock->netPath);
      if(!netInit(&ptpClock->netPath, rtOpts, ptpClock)) {
@@ -1217,7 +1231,7 @@ diff --git a/Source/Applications/ptpd/src/protocol.c b/Source/Applications/ptpd/
              ERROR("failed to initialize network\n");
              toState(PTP_FAULTY, rtOpts, ptpClock);
          }
-@@ -258,6 +492,14 @@
+@@ -258,6 +506,14 @@
      }
      
      /* initialize other stuff */
@@ -1232,7 +1246,7 @@ diff --git a/Source/Applications/ptpd/src/protocol.c b/Source/Applications/ptpd/
      initData(rtOpts, ptpClock);
      initTimer();
      initClock(rtOpts, ptpClock);
-@@ -290,6 +532,11 @@
+@@ -290,6 +546,11 @@
              DBGV("event STATE_DECISION_EVENT\n");
              ptpClock->record_update = FALSE;
              state = bmc(ptpClock->foreign, rtOpts, ptpClock);
@@ -1244,7 +1258,7 @@ diff --git a/Source/Applications/ptpd/src/protocol.c b/Source/Applications/ptpd/
              if(state != ptpClock->portState)
                  toState(state, rtOpts, ptpClock);
          }
-@@ -314,6 +561,10 @@
+@@ -314,6 +575,10 @@
      case PTP_SLAVE:
          
          handle(rtOpts, ptpClock);
@@ -1255,7 +1269,7 @@ diff --git a/Source/Applications/ptpd/src/protocol.c b/Source/Applications/ptpd/
          
          if(timerExpired(ANNOUNCE_RECEIPT_TIMER, ptpClock->itimer))  
          {
-@@ -389,6 +640,9 @@
+@@ -389,6 +654,9 @@
      ssize_t length;
      Boolean isFromSelf;
      TimeInternal time = { 0, 0 };
@@ -1265,7 +1279,12 @@ diff --git a/Source/Applications/ptpd/src/protocol.c b/Source/Applications/ptpd/
    
      if(!ptpClock->message_activity)	{
          ret = netSelect(0, &ptpClock->netPath);
-@@ -412,6 +666,9 @@
+@@ -408,10 +676,13 @@
+     length = netRecvEvent(ptpClock->msgIbuf, &time, &ptpClock->netPath);
+-    time.seconds += ptpClock->currentUtcOffset;
++    localUtcToPtp(&time, ptpClock);
+     if(length < 0) {
+         PERROR("failed to receive on the event socket");
          toState(PTP_FAULTY, rtOpts, ptpClock);
          return;
      } else if(!length) {
@@ -1275,7 +1294,7 @@ diff --git a/Source/Applications/ptpd/src/protocol.c b/Source/Applications/ptpd/
          length = netRecvGeneral(ptpClock->msgIbuf, &time,
                      &ptpClock->netPath);
          if(length < 0) {
-@@ -423,6 +680,9 @@
+@@ -423,6 +694,9 @@
      }
    
      ptpClock->message_activity = TRUE;
@@ -1285,7 +1304,7 @@ diff --git a/Source/Applications/ptpd/src/protocol.c b/Source/Applications/ptpd/
  
      if(length < HEADER_LENGTH) {
          ERROR("message shorter than header length\n");
-@@ -433,12 +693,18 @@
+@@ -433,12 +707,18 @@
      msgUnpackHeader(ptpClock->msgIbuf, &ptpClock->msgTmpHeader);
  
      if(ptpClock->msgTmpHeader.versionPTP != ptpClock->versionNumber) {
@@ -1304,7 +1323,7 @@ diff --git a/Source/Applications/ptpd/src/protocol.c b/Source/Applications/ptpd/
          DBGV("ignore message from domainNumber %d\n", 
               ptpClock->msgTmpHeader.domainNumber);
          return;
-@@ -462,10 +728,18 @@
+@@ -462,10 +742,18 @@
                     length, isFromSelf, rtOpts, ptpClock);
          break;
      case SYNC:
@@ -1323,7 +1342,7 @@ diff --git a/Source/Applications/ptpd/src/protocol.c b/Source/Applications/ptpd/
          handleFollowUp(&ptpClock->msgTmpHeader, ptpClock->msgIbuf, 
                     length, isFromSelf, rtOpts, ptpClock);
          break;
-@@ -639,6 +913,30 @@
+@@ -639,6 +927,30 @@
               header->sourcePortIdentity.portNumber);
          
          if (isFromCurrentParent) {
@@ -1354,7 +1373,7 @@ diff --git a/Source/Applications/ptpd/src/protocol.c b/Source/Applications/ptpd/
              ptpClock->sync_receive_time.seconds = time->seconds;
              ptpClock->sync_receive_time.nanoseconds = 
                  time->nanoseconds;
-@@ -672,11 +970,20 @@
+@@ -672,11 +984,20 @@
                  ptpClock->waitingForFollow = FALSE;
                  toInternalTime(&OriginTimestamp,
                             &ptpClock->msgTmp.sync.originTimestamp);
@@ -1375,7 +1394,7 @@ diff --git a/Source/Applications/ptpd/src/protocol.c b/Source/Applications/ptpd/
                  break;
              }
          }
-@@ -741,6 +1048,14 @@
+@@ -741,6 +1062,14 @@
               header->sourcePortIdentity.portNumber);
          
          if (isFromCurrentParent) {
@@ -1390,7 +1409,7 @@ diff --git a/Source/Applications/ptpd/src/protocol.c b/Source/Applications/ptpd/
              if (ptpClock->waitingForFollow)	{
                  if ((ptpClock->recvSyncSequenceId == 
                       header->sequenceId)) {
-@@ -759,12 +1074,15 @@
+@@ -759,12 +1088,15 @@
                               &correctionField);
                      updateClock(rtOpts,ptpClock);
                      break;	 		
@@ -1408,7 +1427,7 @@ diff --git a/Source/Applications/ptpd/src/protocol.c b/Source/Applications/ptpd/
          } else 
              DBGV("Follow up message is not from current parent \n");
  
-@@ -804,6 +1122,7 @@
+@@ -804,6 +1136,7 @@
  
          case PTP_SLAVE:
              if (isFromSelf)	{
@@ -1416,7 +1435,7 @@ diff --git a/Source/Applications/ptpd/src/protocol.c b/Source/Applications/ptpd/
                  /* 
                   * Get sending timestamp from IP stack
                   * with So_TIMESTAMP
-@@ -817,6 +1136,7 @@
+@@ -817,6 +1150,7 @@
                  addTime(&ptpClock->delay_req_send_time,
                      &ptpClock->delay_req_send_time,
                      &rtOpts->outboundLatency);
@@ -1424,7 +1443,7 @@ diff --git a/Source/Applications/ptpd/src/protocol.c b/Source/Applications/ptpd/
                  break;
              }
              break;
-@@ -877,7 +1197,7 @@
+@@ -877,7 +1211,7 @@
              if ((memcmp(ptpClock->portIdentity.clockIdentity,
                      ptpClock->msgTmp.resp.requestingPortIdentity.clockIdentity,
                      CLOCK_IDENTITY_LENGTH) == 0) &&
@@ -1433,7 +1452,7 @@ diff --git a/Source/Applications/ptpd/src/protocol.c b/Source/Applications/ptpd/
                   header->sequenceId) &&
                  (ptpClock->portIdentity.portNumber == 
                   ptpClock->msgTmp.resp.requestingPortIdentity.portNumber)
-@@ -892,8 +1212,21 @@
+@@ -892,8 +1226,21 @@
                  integer64_to_internalTime(
                      header->correctionfield,
                      &correctionField);
@@ -1455,7 +1474,7 @@ diff --git a/Source/Applications/ptpd/src/protocol.c b/Source/Applications/ptpd/
  
                  ptpClock->logMinDelayReqInterval = 
                      header->logMessageInterval;
-@@ -1271,6 +1604,12 @@
+@@ -1271,6 +1618,13 @@
      fromInternalTime(&internalTime,&originTimestamp);
  
      msgPackDelayReq(ptpClock->msgObuf,&originTimestamp,ptpClock);
@@ -1463,12 +1482,13 @@ diff --git a/Source/Applications/ptpd/src/protocol.c b/Source/Applications/ptpd/
 +    /* Timestamp immediately before Winsock send, not its later loopback receive. */
 +    selectPairParent(ptpClock);
 +    getTime(&internalTime);
++    localUtcToPtp(&internalTime, ptpClock);
 +    addTime(&ptpClock->delay_req_send_time, &internalTime, &rtOpts->outboundLatency);
 +#endif
  
      if (netSendEvent(ptpClock->msgObuf,DELAY_REQ_LENGTH,
                &ptpClock->netPath) <= 0) {
-@@ -1278,6 +1617,10 @@
+@@ -1278,6 +1632,10 @@
          DBGV("delayReq message can't be sent -> FAULTY state \n");
      } else {
          DBGV("DelayReq MSG sent ! \n");
@@ -1667,7 +1687,7 @@ new file mode 100644
 +    int64_t tx, reverse;
 +    uint64_t sent;
 +} E2ePair;
-+enum E2eResult { E2E_WAIT, E2E_ACCEPT, E2E_NEGATIVE, E2E_INVALID, E2E_EXPIRED };
++enum E2eResult { E2E_WAIT, E2E_ACCEPT, E2E_NEGATIVE, E2E_NO_BRACKET, E2E_EXCESSIVE, E2E_EXPIRED };
 +static void e2eReset(E2ePair *p) { memset(p, 0, sizeof(*p)); }
 +/* Return 1 if discontinuity invalidated the previous epoch. */
 +static int e2eAdd(E2ePair *p, int64_t local, int64_t forward, uint64_t now)
@@ -1712,7 +1732,7 @@ new file mode 100644
 +    if (!p->active) return E2E_WAIT;
 +    if (now - p->sent > E2E_REQUEST_MS) { p->active = 0; return E2E_EXPIRED; }
 +    if (!p->response) return E2E_WAIT;
-+    if (p->count && p->a[0].local > p->tx) { p->active = 0; return E2E_INVALID; }
++    if (p->count && p->a[0].local > p->tx) { p->active = 0; return E2E_NO_BRACKET; }
 +    for (i=1; i<p->count; ++i) {
 +        E2eAnchor *a = &p->a[i-1], *b = &p->a[i];
 +        if (a->local <= p->tx && p->tx <= b->local) {
@@ -1723,7 +1743,7 @@ new file mode 100644
 +            p->active = 0;
 +            if (now-a->seen > 2*E2E_BRACKET_MS) return E2E_EXPIRED;
 +            if (combined <= 1) return E2E_NEGATIVE;
-+            if (combined >= 2000000000LL) return E2E_INVALID;
++            if (combined >= 2000000000LL) return E2E_EXCESSIVE;
 +            *ns = combined/2;
 +            return E2E_ACCEPT;
 +        }
