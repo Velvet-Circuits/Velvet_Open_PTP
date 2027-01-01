@@ -6,9 +6,10 @@ import { StringDecoder } from 'node:string_decoder';
 import { randomUUID } from 'node:crypto';
 import { Telemetry } from './telemetry.mjs';
 import { HistoryArchive } from './history.mjs';
+import { ClockPolicy, POLICY_DEFAULTS, validatePolicy } from './clock-policy.mjs';
 
 const exec = promisify(execFile);
-export const DEFAULT_CONFIG = Object.freeze({interfaceGuid:'',domain:10,adjustClock:false,legacyTimestamp:false,allowSharedPorts:false});
+export const DEFAULT_CONFIG = Object.freeze({interfaceGuid:'',domain:10,adjustClock:false,legacyTimestamp:false,allowSharedPorts:false,...POLICY_DEFAULTS});
 const guidPattern = /^\{[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\}$/i;
 export function validateConfig(value, requireAdapter=false) {
   if (!value || typeof value !== 'object' || Array.isArray(value) || Object.keys(value).some(k=>!(k in DEFAULT_CONFIG))) throw Error('Invalid configuration object');
@@ -16,7 +17,7 @@ export function validateConfig(value, requireAdapter=false) {
   if (typeof c.interfaceGuid!=='string' || (c.interfaceGuid!=='' && (!guidPattern.test(c.interfaceGuid)||c.interfaceGuid==='{00000000-0000-0000-0000-000000000000}')) || (requireAdapter && !c.interfaceGuid)) throw Error('Select a valid adapter GUID');
   if (!Number.isInteger(c.domain)||c.domain<0||c.domain>127) throw Error('Domain must be an integer from 0 to 127');
   for(const key of ['adjustClock','legacyTimestamp','allowSharedPorts']) if(typeof c[key]!=='boolean') throw Error(`${key} must be a boolean`);
-  return {...c,interfaceGuid:c.interfaceGuid.toUpperCase()};
+  return validatePolicy({...c,interfaceGuid:c.interfaceGuid.toUpperCase()});
 }
 export function checkPreflight(config, inventory, acknowledgements={}) {
   const c=validateConfig(config,true);
@@ -37,17 +38,19 @@ function parseLines(stream, onLine) {
   stream.on('end',()=>{if(pending)onLine(pending.trimEnd());});
 }
 export class Manager {
-  constructor({dataDir,webDir,engine,inspect,launch,clock=()=>performance.now()}) {
+  constructor({dataDir,webDir,engine,inspect,launch,service,clock=()=>performance.now()}) {
     this.dataDir=dataDir;this.webDir=webDir;this.engine=engine;this.clock=clock;this.configFile=path.join(dataDir,'config.json');this.config={...DEFAULT_CONFIG};
     this.inspect=inspect||(()=>this.inspectWindows());this.launch=launch||((c,log)=>this.launchWindows(c,log));
     this.archive=new HistoryArchive(path.join(dataDir,'history'));this.session=null;this.polling=null;
     this.telemetry=new Telemetry(clock,r=>this.record(r));this.state='stopped';this.message='Engine stopped';this.child=null;this.pid=null;this.log=null;this.runConfig=null;this.startedAt=null;this.inventory=null;this.inspection=null;this.exitCode=null;this.lastError=null;this.offset=0;this.decoder=null;this.partial='';this.reading=false;
+    this.policy=new ClockPolicy({native:()=>this.nativeStatus(),startNative:(c,a)=>this.startConfirmed(c,a),stopNative:()=>this.stopConfirmed(),service:service||((action,c)=>this.windowsTime(action,c))},{clock,record:(r,c)=>this.recordPolicy(r,c)});
   }
   record(r){
     if(!this.session||!this.runConfig)return;
     const c=this.runConfig;
-    this.archive.enqueue({...r,session:this.session,interface:c.interfaceGuid,domain:c.domain,timestamping:'software',clockMode:c.adjustClock?'adjust':'monitor',clockPolicy:'ptp-only'});
+    this.archive.enqueue({...r,session:this.session,interface:c.interfaceGuid,domain:c.domain,timestamping:'software',clockMode:c.adjustClock?'adjust':'monitor',clockPolicy:this.policy.active?this.policy.config.clockPolicy:'ptp-only'});
   }
+  recordPolicy(r,c){this.archive.enqueue({...r,interface:c.interfaceGuid||null,domain:c.domain,timestamping:'software',clockMode:'adjust',clockPolicy:c.clockPolicy});}
   recordEvent(event,detail){this.record({kind:'event',event,detail});}
   async init() {
     await fs.mkdir(path.join(this.dataDir,'logs'),{recursive:true});
@@ -64,7 +67,7 @@ export class Manager {
     return this.inspection;
   }
   async save(value) {
-    if(this.state!=='stopped'||this.child) throw Error('Stop the managed engine before changing configuration');
+    if(this.state!=='stopped'||this.child||this.policy.active||this.policyStartPending) throw Error('Stop the managed clock policy before changing configuration');
     this.state='configuring';
     const temp=this.configFile+'.'+randomUUID()+'.tmp';
     try { const c=validateConfig(value); await fs.writeFile(temp,JSON.stringify(c,null,2)+'\n',{flag:'wx',mode:0o600});await fs.rename(temp,this.configFile);this.config=c;return c; }
@@ -76,10 +79,23 @@ export class Manager {
     return spawn('powershell.exe',args,{windowsHide:true,stdio:['pipe','pipe','pipe']});
   }
   async start(acknowledgements={}) {
+    if(this.policy.active||this.policyStartPending||this.state!=='stopped'||this.child)throw Error('Clock policy already running or transitioning');
+    const c=validateConfig(this.config,this.config.clockPolicy!=='ntp-only');
+    if(c.clockPolicy==='ptp-only')return this.startNative(c,acknowledgements);
+    // Check an approved adapter/ports before launching automatic PTP. NTP-only
+    // does not require the PTP adapter, but the service helper checks exclusion.
+    this.policyStartPending=true;
+    try{
+      if(c.clockPolicy==='ptp-ntp')checkPreflight(c,await this.refresh(),acknowledgements);
+      else if(acknowledgements.clock!==true||acknowledgements.ntp!==true)throw Error('Explicit clock and NTP confirmation required');
+      await this.policy.start(c,acknowledgements);return this.snapshot();
+    }finally{this.policyStartPending=false;}
+  }
+  async startNative(config,acknowledgements={}) {
     if(this.state!=='stopped'||this.child) throw Error('Engine already running or transitioning');
     this.state='starting';this.message='Checking Windows clock and PTP ports';this.lastError=null;this.exitCode=null;this.launchRefused=false;
     try {
-      await fs.access(this.engine); const c=checkPreflight(this.config,await this.refresh(),acknowledgements);
+      await fs.access(this.engine); const c=checkPreflight(config,await this.refresh(),acknowledgements);
       await this.polling;
       this.log=path.join(this.dataDir,'logs',`velvet-ptp-${new Date().toISOString().replace(/[:.]/g,'-')}-${randomUUID().slice(0,8)}.log`);
       this.offset=0;this.decoder=new StringDecoder('utf8');this.partial='';this.telemetry.reset();this.runConfig=c;this.startedAt=null;this.pid=null;
@@ -115,10 +131,51 @@ export class Manager {
     this.exitCode=confirmed?(this.exitCode??code):null;this.child=null;this.pid=confirmed?null:this.pid;this.recordEvent(confirmed?'engine_stopped':'engine_uncertain',{exitCode:this.exitCode});
   }
   requestStop() {
+    if(this.policy.active)return this.policy.stop().then(()=>this.snapshot());
+    return this.requestStopNative();
+  }
+  requestStopNative() {
     if(this.state!=='running'||!this.child||!this.pid)throw Error('No running managed engine is ready for graceful stop');
     this.state='stopping';this.message='Requesting graceful stop';this.recordEvent('stop_requested');
     this.child.stdin.write('stop\n',error=>{if(error){this.state='running';this.lastError=error.message;}});
     return this.snapshot();
+  }
+  async windowsTime(action,c) {
+    if(process.platform!=='win32')throw Error('Windows Time management requires Windows');
+    const args=['-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',path.join(this.webDir,'Manage-WindowsTime.ps1'),'-Action',action];
+    if(c?.ntpPrimary)args.push('-Primary',c.ntpPrimary);if(c?.ntpSecondary)args.push('-Secondary',c.ntpSecondary);
+    const {stdout}=await exec('powershell.exe',args,{windowsHide:true,timeout:25000,maxBuffer:1024*1024});
+    const s=JSON.parse(stdout.replace(/^\uFEFF/,''));if(!s||typeof s.state!=='string'||!Array.isArray(s.ptpd))throw Error('Invalid Windows Time response');
+    if(this.inventory)this.inventory={...this.inventory,w32time:s.state,ptpd:s.ptpd};return s;
+  }
+  nativeStatus(){return {state:this.state,pid:this.pid,telemetry:this.telemetry.snapshot({running:this.state==='running',adjustClock:this.runConfig?.adjustClock===true})};}
+  async startConfirmed(c,a){
+    await this.startNative(c,a);
+    for(let i=0;i<100&&this.state==='starting';i++)await new Promise(r=>setTimeout(r,150));
+    if(this.state!=='running'||!this.pid)throw Error('Native PTP start not confirmed: '+this.message);
+  }
+  async stopConfirmed(){
+    if(this.state==='stopped'&&!this.child)return;
+    if(this.state==='uncertain')throw Error('Native PTP exit is uncertain');
+    let sent=false;
+    for(let i=0;i<150;i++){
+      if(this.state==='stopped'&&!this.child)return;
+      if(this.state==='uncertain')throw Error('Native PTP exit is uncertain');
+      if(this.state==='running'&&!sent){this.requestStopNative();sent=true;}
+      else if(this.state==='running'&&sent)throw Error('Native graceful stop refused');
+      await new Promise(r=>setTimeout(r,100));
+    }
+    throw Error('Native PTP graceful exit not confirmed; no replacement writer started');
+  }
+  async tickPolicy(){
+    if(this.policy.active){await this.policy.tick();return;}
+    if(this.guardBusy||this.state!=='running'||!this.runConfig?.adjustClock)return;
+    this.guardBusy=true;const child=this.child;
+    try{
+      const s=await this.windowsTime('State',this.runConfig);
+      if(this.child===child&&this.state==='running'&&(s.state!=='Stopped'||s.ptpd.length!==1||s.ptpd[0]!==this.pid))throw Error('Clock or process ownership changed');
+    }catch(e){if(this.child===child&&this.state==='running'){this.recordEvent('clock_writer_conflict',e.message);this.lastError=e.message;try{this.requestStopNative();}catch{}}}
+    finally{this.guardBusy=false;}
   }
   pollLog(){
     if(!this.log)return Promise.resolve();
@@ -136,6 +193,8 @@ export class Manager {
     finally { await file?.close().catch(()=>{});this.reading=false; }
   }
   snapshot() {
-    return {version:'0.1.4-preview',historyArchive:this.archive.status(),config:this.config,runConfig:this.runConfig,state:this.state,message:this.message,pid:this.pid,exitCode:this.exitCode,lastError:this.lastError,log:this.log?path.basename(this.log):null,uptimeMs:this.startedAt===null?null:Math.round((this.state==='stopped'||this.state==='uncertain'?this.endedAt:this.clock())-this.startedAt),inventory:this.inventory,telemetry:this.telemetry.snapshot({running:this.state==='running'||this.state==='stopping',adjustClock:this.runConfig?.adjustClock===true})};
+    const policy=this.policy.snapshot();
+    const overall=this.policyStartPending&&!policy.active?'starting':policy.active?(policy.phase==='fault'?'uncertain':policy.phase==='stopping'?'stopping':policy.phase==='starting'||policy.phase==='handover'?'starting':'running'):this.state;
+    return {version:'0.1.5-preview',policy,nativeState:this.state,historyArchive:this.archive.status(),config:this.config,runConfig:this.runConfig,state:overall,message:policy.active?policy.message:this.message,pid:this.pid,exitCode:this.exitCode,lastError:this.lastError,log:this.log?path.basename(this.log):null,uptimeMs:policy.active?policy.uptimeMs:this.startedAt===null?null:Math.round((this.state==='stopped'||this.state==='uncertain'?this.endedAt:this.clock())-this.startedAt),inventory:this.inventory,telemetry:this.telemetry.snapshot({running:this.state==='running'||this.state==='stopping',adjustClock:this.runConfig?.adjustClock===true})};
   }
 }

@@ -103,7 +103,7 @@ export async function* readHistory(directory,range,{signal}={}){
         const time=Date.parse(r?.timestamp);
         if(!Number.isFinite(time)||time<range.from||time>range.to)continue;
         if(r.kind==='event'&&typeof r.event==='string')yield r;
-        else if(r.kind==='sample'&&r.source==='ptp'&&typeof r.valid==='boolean')yield r;
+        else if(r.kind==='sample'&&['ptp','ntp'].includes(r.source)&&typeof r.valid==='boolean')yield r;
       }
     }catch(e){if(e.code!=='ENOENT'&&e.name!=='AbortError')throw e;}
     finally{reader.close();input.destroy();}
@@ -140,7 +140,7 @@ function envelope(v,n){
 }
 // Exact statistics use original valid samples. Only chart points are downsampled.
 export async function summarizeHistory(records,range){
-  const step=Math.max(1000,Math.ceil((range.to-range.from)/1200/1000)*1000),buckets=new Map(),stats=emptyStats(),events=[];
+  const step=Math.max(1000,Math.ceil((range.to-range.from)/1200/1000)*1000),buckets=new Map(),stats=emptyStats(),ntpStats=emptyStats(),events=[];
   let first=null,last=null;
   function recent(event,time){
     events.push({time,event});
@@ -152,6 +152,15 @@ export async function summarizeHistory(records,range){
     first=first===null?time:Math.min(first,time);last=last===null?time:Math.max(last,time);
     if(r.kind==='event'){recent(r,time);continue;}
     if(r.kind!=='sample')continue;
+    if(r.source==='ntp'){
+      if(!r.valid||!Number.isSafeInteger(r.ntpOffsetNs)){ntpStats.invalid++;continue;}
+      addStats(ntpStats,{offsetNs:r.ntpOffsetNs});
+      const idx=Math.min(Math.ceil((range.to-range.from)/step)-1,Math.floor((time-range.from)/step));
+      let b=buckets.get(idx);
+      if(!b){b={timestamp:new Date(range.from+idx*step).toISOString(),ptp:null,delay:null,ntp:null,session:null,segment:null,mixedSession:false};buckets.set(idx,b);}
+      if(!b.ntp){b.ntpSession=r.session??null;b.ntpMixedSession=false;}else if(b.ntpSession!==(r.session??null))b.ntpMixedSession=true;
+      b.ntp=envelope(b.ntp,r.ntpOffsetNs);continue;
+    }
     if(!r.valid||!Number.isSafeInteger(r.offsetNs)||!Number.isSafeInteger(r.delayNs)||r.delayNs<=0||r.delayNs>=1e9||Math.abs(r.offsetNs)>=1e9){
       stats.invalid++;recent({...r,event:'invalid_ptp_sample'},time);continue;
     }
@@ -160,11 +169,11 @@ export async function summarizeHistory(records,range){
     const index=Math.min(Math.ceil((range.to-range.from)/step)-1,Math.floor((time-range.from)/step));
     let b=buckets.get(index);
     if(!b){b={timestamp:new Date(range.from+index*step).toISOString(),ptp:null,delay:null,session:r.session??null,segment:r.segment??null,mixedSession:false};buckets.set(index,b);}
-    if(b.session!==(r.session??null)||b.segment!==(r.segment??null))b.mixedSession=true;
+    if(!b.ptp){b.session=r.session??null;b.segment=r.segment??null;}else if(b.session!==(r.session??null)||b.segment!==(r.segment??null))b.mixedSession=true;
     b.ptp=envelope(b.ptp,r.offsetNs);b.delay=envelope(b.delay,r.delayNs);
   }
   return {from:new Date(range.from).toISOString(),to:new Date(range.to).toISOString(),first:first===null?null:new Date(first).toISOString(),last:last===null?null:new Date(last).toISOString(),
-    bucketMs:step,points:[...buckets.entries()].sort((a,b)=>a[0]-b[0]).map(x=>x[1]),stats:{ptp:summarize(stats)},
+    bucketMs:step,points:[...buckets.entries()].sort((a,b)=>a[0]-b[0]).map(x=>x[1]),stats:{ptp:summarize(stats),ntp:summarize(ntpStats)},
     events:events.sort((a,b)=>b.time-a.time).map(x=>x.event)};
 }
 
@@ -179,6 +188,6 @@ function cell(v){
   return /[",\r\n]/.test(s)?'"'+s.replaceAll('"','""')+'"':s;
 }
 export function csvRow(r){
-  return [r.timestamp,r.kind==='sample'?r.offsetNs:null,null,r.source,r.delayNs,r.servoState,r.freqPpb,r.monotonicSec,r.kind==='sample'&&r.valid?Math.abs(r.offsetNs)>TARGET_NS:null,
-    r.domain,r.interface,r.timestamping,r.session,r.event,r.detail,null,null,null,null,null,r.clockPolicy,r.valid,r.grandmaster,r.nativeTimestamp,r.clockMode,r.slaveToMasterNs,r.masterToSlaveNs,r.rawNativeCsv].map(cell).join(',')+'\n';
+  return [r.timestamp,r.kind==='sample'&&r.source==='ptp'?r.offsetNs:null,null,r.source,r.delayNs,r.servoState,r.freqPpb,r.monotonicSec,r.kind==='sample'&&r.source==='ptp'&&r.valid?Math.abs(r.offsetNs)>TARGET_NS:null,
+    r.domain,r.interface,r.timestamping,r.session,r.event,r.detail,r.ntpOffsetNs,r.ntpServer,r.ntpStratum,r.ntpRootDispersionNs,null,r.clockPolicy,r.valid,r.grandmaster,r.nativeTimestamp,r.clockMode,r.slaveToMasterNs,r.masterToSlaveNs,r.rawNativeCsv].map(cell).join(',')+'\n';
 }

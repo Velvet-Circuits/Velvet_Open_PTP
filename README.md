@@ -9,7 +9,7 @@ A free, open-source PTP management and monitoring project by Velvet Circuits, de
 | Component | Status |
 | --- | --- |
 | [Grandmaster for Linux](grandmaster/) | v0.3.7 development preview - adopted or managed installation, monitoring and local configuration |
-| [PTP client for Windows](windows-client/) | v0.1.4 development preview - native client, local Web UI, persistent history, elevated setup, software timestamps and recovery |
+| [PTP client for Windows](windows-client/) | v0.1.5 development preview - native client, local Web UI, persistent history, elevated setup, PTP preferred / NTP fallback |
 | [PTP client for Linux](linux-client/) | v0.1.0 development preview - read-only telemetry, NIC discovery and client profile generation |
 | Network monitoring tools | Planned |
 

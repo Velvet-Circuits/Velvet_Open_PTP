@@ -62,7 +62,7 @@ export function createServer({manager,token,port=8791,publicDir=path.join(HERE,'
       if(url.pathname==='/api/inventory'){send(res,200,await manager.refresh());return;}
       if(url.pathname==='/api/config'){send(res,200,await manager.save(input));return;}
       if(url.pathname==='/api/start'){send(res,202,await manager.start(input));return;}
-      if(url.pathname==='/api/stop'){send(res,202,manager.requestStop());return;}
+      if(url.pathname==='/api/stop'){send(res,202,await manager.requestStop());return;}
       send(res,404,{error:'Not found'});
     } catch(e) {if(!res.headersSent)send(res,400,{error:String(e.message||e).slice(0,1000)});else res.destroy();}
   });
@@ -83,14 +83,18 @@ async function main(){
   catch(e){await fs.unlink(lock).catch(()=>{});throw e;}
   console.log(`Velvet Open PTP Windows Client\nDashboard: http://127.0.0.1:${port}\nAdmin token: ${token}\nEngine: ${engine}\nData: ${dataDir}\nEngine is NOT started automatically.`);
   const timer=setInterval(()=>void manager.pollLog(),500);
+  // Policy ticks never overlap, and never rely on the browser being open.
+  const policyTimer=setInterval(()=>void manager.tickPolicy().catch(e=>{manager.lastError='Clock policy: '+e.message;}),2000);
   void manager.refresh().catch(e=>{manager.lastError='Initial inventory: '+e.message;});
   let closing=false;
   async function shutdown(){
     if(closing)return;closing=true;
-    if(manager.state==='running')try{manager.requestStop();}catch{}
+    if(manager.policyStartPending&&!manager.policy.active){console.error('Clock policy preflight is running; retry shutdown after it finishes.');closing=false;return;}
+    if(manager.policy.active){try{await manager.requestStop();}catch(e){console.error('Clock policy stop not confirmed: '+e.message);closing=false;return;}}
+    else if(manager.state==='running')try{manager.requestStop();}catch{}
     for(let i=0;i<150&&['running','starting','stopping','configuring'].includes(manager.state);i++) {if(manager.state==='running'&&i===5)try{manager.requestStop();}catch{};await new Promise(r=>setTimeout(r,100));}
     if(manager.state!=='stopped'){console.error('Engine exit not confirmed. Management server remains running; no forced termination. Check the dashboard and retry.');closing=false;return;}
-    clearInterval(timer);await manager.pollLog().catch(()=>{});await manager.archive.flush();await new Promise(resolve=>server.close(resolve));await fs.unlink(lock).catch(e=>console.error('Could not remove management lock: '+e.message));process.exitCode=0;
+    clearInterval(timer);clearInterval(policyTimer);await manager.pollLog().catch(()=>{});await manager.archive.flush();await new Promise(resolve=>server.close(resolve));await fs.unlink(lock).catch(e=>console.error('Could not remove management lock: '+e.message));process.exitCode=0;
   }
   process.on('SIGINT',()=>void shutdown());process.on('SIGTERM',()=>void shutdown());
 }
