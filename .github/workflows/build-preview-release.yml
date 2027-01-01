@@ -138,7 +138,7 @@ jobs:
           if ($x64[0].Name -cmatch '^Velvet_Open_PTP_Windows_([0-9]+\.[0-9]+\.[0-9]+)-preview_x64\.zip$') { $version = $Matches[1] } else { throw 'Unexpected ZIP version' }
           if ($win32[0].Name -ne "Velvet_Open_PTP_Windows_$version-preview_Win32.zip") { throw 'Mismatched package versions' }
           # Reject incomplete portable/UI payloads before creating any installer.
-          $requiredFiles = @('ptpd.exe','licenses/Velvet-LICENSE.txt','web/package.json','web/server.mjs','web/manager.mjs','web/telemetry.mjs','web/Run-Engine.ps1','web/Inspect-Windows.ps1','web/EngineSupervisor.cs','web/public/index.html','web/public/style.css','web/public/app.js')
+          $requiredFiles = @('ptpd.exe','licenses/Velvet-LICENSE.txt','web/package.json','web/server.mjs','web/manager.mjs','web/telemetry.mjs','web/history.mjs','web/Run-Engine.ps1','web/Inspect-Windows.ps1','web/EngineSupervisor.cs','web/public/index.html','web/public/style.css','web/public/app.js')
           foreach ($zip in $zips) {
             $archive = [System.IO.Compression.ZipFile]::OpenRead($zip.FullName)
             try {

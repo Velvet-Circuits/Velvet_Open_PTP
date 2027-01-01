@@ -5,49 +5,48 @@
   <title>Velvet Open PTP · Windows Client</title><link rel="stylesheet" href="/style.css"><script type="module" src="/app.js"></script>
 </head>
 <body>
- <aside class="sidebar">
-  <a class="brand" href="#overview"><span class="brand-mark" aria-hidden="true">V</span><span>velvet<span class="brand-light"> circuits</span><small>OPEN PTP</small></span></a>
-  <nav aria-label="Dashboard sections"><a href="#overview">Overview</a><a href="#clock">PTP clock</a><a href="#hardware">Network hardware</a><a href="#configuration">Configuration</a><a href="#diagnostics">Diagnostics</a><a href="#logs">Logs</a></nav>
-  <div class="sidebar-footer"><span class="tiny-dot"></span>Windows Client<br><small>v0.1.2 preview · MIT</small></div>
- </aside>
+ <aside><a class="brand" href="#overview"><span class="mark" aria-hidden="true">V</span><span>Velvet Open PTP<small>WINDOWS CLIENT</small></span></a>
+<nav aria-label="Dashboard sections"><a href="#overview">Overview</a><a href="#historyPanel">History</a><a href="#configuration">Configuration</a><a href="#management">Managed client</a><a href="#clock">PTP clock</a><a href="#hardware">Network hardware</a><a href="#diagnostics">Diagnostics</a><a href="#logs">Logs</a></nav><div class="foot">MIT · Development preview 0.1.3</div></aside>
  <main>
-  <header id="overview" class="header"><div><div class="eyebrow">PRECISION TIME PROTOCOL</div><h1>Windows Client</h1><p id="sample-status" aria-live="polite">Connecting to the local management server…</p></div><div class="header-actions"><span class="pill" id="overall">CONNECTING</span><a class="button" href="#configuration">Configure client</a></div></header>
+  <header id="overview"><div><h1>Synchronization</h1><p id="sample-status" aria-live="polite">Connecting to the local management server…</p></div><div class="source-header"><strong class="pill" id="clock-source">No managed clock writer</strong><strong class="pill" id="overall">CONNECTING</strong></div></header>
   <section class="metrics" aria-label="Key metrics">
    <article class="card metric"><h2>Offset from master</h2><strong id="metric-offset">—</strong><small id="offset-note">Awaiting valid PTP sample</small></article>
    <article class="card metric"><h2>Mean path delay</h2><strong id="metric-delay">—</strong><small>Filtered E2E estimate</small></article>
    <article class="card metric"><h2>Servo drift</h2><strong id="metric-drift">—</strong><small>Engine-reported correction</small></article>
    <article class="card metric"><h2>Engine uptime</h2><strong id="metric-uptime">—</strong><small id="metric-mode">No managed engine</small></article>
   </section>
-  <section class="split charts" aria-label="Live telemetry">
-   <article class="card"><div class="card-head"><h2>Offset from master</h2><span class="units">µs</span></div><canvas id="offset-chart" aria-label="Client-reported offset history"></canvas><p class="muted chart-note">PTP estimate, not independently measured clock accuracy.</p></article>
-   <article class="card"><div class="card-head"><h2>Mean path delay</h2><span class="units">µs</span></div><canvas id="delay-chart" aria-label="Filtered one-way delay history"></canvas><p class="muted chart-note">Last 600 received samples; invalid measurements are omitted.</p></article>
-  </section>
-  <section class="section" id="clock"><div class="section-head"><h2>PTP clock</h2><span class="pill" id="clock-state">STOPPED</span></div><div class="split">
+  <section class="panel chart" id="historyPanel"><div class="heading history-heading"><h2>Clock offset history</h2><div class="history-controls"><label>Time range<select id="historyRange"><option value="10">10 minutes</option><option value="20">20 minutes</option><option value="60">1 hour</option><option value="720">12 hours</option><option value="1440">24 hours</option><option value="10080">7 days</option></select></label><button id="historyExport" type="button" disabled title="Unlock administrator access to export">Export CSV</button></div></div>
+<p id="historyInfo" class="muted" role="status">Loading history…</p><p id="archive-status" class="muted"></p><canvas id="offset-chart" height="210" aria-label="PTP offset history in microseconds"></canvas><div class="legend"><span>● PTP offset (µs)</span></div>
+<h3>Mean path delay</h3><canvas id="delay-chart" height="210" aria-label="PTP path delay in microseconds"></canvas><div class="legend delay-legend"><span>● PTP path delay (µs)</span></div>
+<div class="history-stats"><div><strong>PTP offset</strong><span id="ptpStats">—</span></div><div><strong>PTP path delay</strong><span id="delayStats">—</span></div><div><strong>Servo drift</strong><span id="driftStats">—</span></div></div>
+<p class="muted">Estimates reported by the PTP engine, not independent measurements. Gaps are not interpolated. CSV includes individual samples and events; invalid samples are excluded from statistics.</p>
+<h3>Recent events and excursions</h3><div class="history-table-wrap"><table class="history-table"><thead><tr><th>Time</th><th>Event</th><th>Value</th></tr></thead><tbody id="historyEvents"><tr><td colspan="3">Loading…</td></tr></tbody></table></div></section>
+  <section class="panel" id="clock"><div class="heading"><h2>PTP clock</h2><span class="pill" id="clock-state">STOPPED</span></div><div class="split">
    <article class="card"><h3>Synchronization dataset</h3><dl class="fields" id="ptp-fields"></dl></article>
    <article class="card"><h3>Windows clock</h3><dl class="fields" id="clock-fields"></dl><p class="muted form-note">System clock query is read-only. Refresh Windows inventory for an updated reading.</p></article>
   </div></section>
-  <section class="section" id="hardware"><div class="section-head"><h2>Network hardware</h2><button id="scan" type="button" disabled>Refresh Windows inventory</button></div><p id="inventory-warning" class="form-note warn" hidden></p><div class="split">
+  <section class="panel" id="hardware"><div class="heading"><h2>Network hardware</h2><button id="scan" type="button" disabled>Refresh Windows inventory</button></div><p id="inventory-warning" class="form-note warn" hidden></p><div class="split">
    <article class="card"><h3>Active adapter</h3><dl class="fields" id="adapter-fields"></dl></article>
    <article class="card"><h3>Timestamp provider</h3><dl class="fields" id="timestamp-fields"></dl><p class="muted form-note">Software packet timestamps only. Reported NIC capabilities do not enable hardware timestamping.</p></article>
   </div><article class="card wide"><h3>PTP UDP listeners</h3><div class="scroll"><table><thead><tr><th>Local address</th><th>Port</th><th>PID</th><th>Process</th></tr></thead><tbody id="listeners"></tbody></table></div><p class="muted form-note">A snapshot of UDP ports 319/320. The client never stops other processes.</p></article></section>
-  <section class="section" id="configuration"><div class="section-head"><h2>Configuration</h2><span class="pill" id="admin-state">LOCKED</span></div>
+  <section class="panel" id="configuration"><div class="heading"><h2>Configuration</h2><span class="pill" id="admin-state">LOCKED</span></div>
    <article class="card" id="unlock-card"><h3>Administrator access</h3><p class="muted form-note">Enter the per-launch token displayed in the local management PowerShell window.</p><form id="unlock" class="login-form"><label>Admin token<input id="token" type="password" autocomplete="off" required maxlength="64" placeholder="64-character local token"></label><button type="submit">Unlock</button></form></article>
-   <div id="admin-panel" hidden>
-    <article class="card"><div class="card-head"><h3>Client profile</h3><button type="button" id="lock">Lock</button></div><form id="config-form"><div class="editor-grid">
+   <div id="management"><div id="admin-panel" hidden>
+    <article class="card"><div class="heading"><h3>Client profile</h3><button type="button" id="lock">Lock</button></div><form id="config-form"><div class="form-grid">
      <label class="full">Network adapter<select id="adapter" required><option value="">Select a connected adapter</option></select></label>
      <label>PTP domain<input id="domain" type="number" min="0" max="127" required value="10"></label>
      <label>Clock mode<select id="mode"><option value="monitor">Monitor only (no clock adjustment)</option><option value="adjust">Actively discipline Windows clock</option></select></label>
      <label>Software timestamp source<select id="timestamp-mode"><option value="precise">Precise UTC API with fallback</option><option value="legacy">Force legacy API (A/B test)</option></select></label>
      <label class="check"><input type="checkbox" id="shared"> Allow shared PTP ports (deliberate coexistence test)</label>
     </div><p class="muted form-note">UDP/IPv4 · E2E · Slave only. Active mode requires elevation, Windows Time stopped, and explicit confirmation. No services are modified automatically.</p><div class="actions"><button class="primary" id="save" type="submit">Save configuration</button><button id="restore" type="button">Reload saved values</button></div></form></article>
-    <article class="card wide"><div class="card-head"><h3>Native engine control</h3><span class="pill" id="engine-state">STOPPED</span></div><dl class="fields" id="engine-fields"></dl><div class="actions engine-actions"><button class="primary" id="start" type="button" disabled>Start client</button><button class="danger" id="stop" type="button" disabled>Stop client</button></div><p class="muted form-note">Stop sends Ctrl+C only to the engine's verified private console. It never forces termination. Closing this browser does not stop the engine.</p></article>
-   </div><p id="admin-message" class="form-note" role="status" aria-live="polite"></p>
+    <article class="card wide"><div class="heading"><h3>Managed client</h3><span class="pill" id="engine-state">STOPPED</span></div><dl class="fields" id="engine-fields"></dl><div class="actions engine-actions"><button class="primary" id="start" type="button" disabled>Start client</button><button class="danger" id="stop" type="button" disabled>Stop client</button></div><p class="muted form-note">Stop sends Ctrl+C only to the engine's verified private console. It never forces termination. Closing this browser does not stop the engine.</p></article>
+   </div></div><p id="admin-message" class="form-note" role="status" aria-live="polite"></p>
   </section>
-  <section class="section" id="diagnostics"><h2>Diagnostics</h2><div class="split">
+  <section class="panel" id="diagnostics"><h2>Diagnostics</h2><div class="split">
    <article class="card"><h3>Packet reception · last diagnostic interval</h3><dl id="rx-fields" class="fields"></dl></article>
-   <article class="card"><h3>Recovery and delay validation</h3><dl id="recovery-fields" class="fields"></dl><p class="muted form-note">Negative or invalid E2E candidates are rejected by the motor; counts alone do not prove packet loss.</p></article>
+   <article class="card"><h3>Recovery and delay validation</h3><dl id="recovery-fields" class="fields"></dl><p class="muted form-note">Negative or invalid E2E candidates are rejected by the engine; counts alone do not prove packet loss.</p></article>
   </div><article class="card wide"><h3>Read-only timestamp capability report</h3><pre id="caps" class="log-view short">No capability report yet.</pre></article></section>
-  <section class="section" id="logs"><div class="section-head"><h2>Logs</h2><button id="download" type="button" disabled>Download full run log</button></div><article class="card"><div class="card-head"><h3 id="log-name">No run log</h3><span class="units">Last 300 lines</span></div><pre id="log-lines" class="log-view" tabindex="0">Waiting for engine output…</pre></article></section>
-  <footer>Velvet Open PTP · Windows Client development preview · Software timestamping</footer>
+  <section class="panel" id="logs"><div class="heading"><h2>Logs</h2><button id="download" type="button" disabled>Download full run log</button></div><article class="card"><div class="heading"><h3 id="log-name">No run log</h3><span class="units">Last 300 lines</span></div><pre id="log-lines" class="log-view" tabindex="0">Waiting for engine output…</pre></article></section>
+  
  </main>
 </body></html>

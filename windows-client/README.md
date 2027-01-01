@@ -1,10 +1,10 @@
 # Velvet Open PTP — Windows client
 
-**0.1.2 development preview.** A native Windows PTPv2 client built from the PTPSync/ptpd engine, with the cumulative Velvet Circuits fixes and diagnostics. The native engine is unchanged from 0.1.0; the local [Windows Web UI](web/) introduced in 0.1.1 runs as a separate Node.js management process. Version 0.1.2 fixes uncertain supervisor launch handling: when a native launch or exit cannot be confirmed, management retains its lock and refuses restart rather than assuming the engine is stopped. It is not the PTPSync Windows service or its management application.
+**0.1.3 development preview (source).** A native Windows PTPv2 client built from the PTPSync/ptpd engine, with the cumulative Velvet Circuits fixes and diagnostics. The native engine is unchanged from 0.1.0; the local [Windows Web UI](web/) introduced in 0.1.1 runs as a separate Node.js management process. Version 0.1.2 fixes uncertain supervisor launch handling: when a native launch or exit cannot be confirmed, management retains its lock and refuses restart rather than assuming the engine is stopped. Version 0.1.3 aligns the dashboard with the Linux client and adds persistent measurement history, selectable time ranges, exact sample statistics, events and authenticated CSV export. PTP-only operation and the native clock-control safeguards are unchanged. It is not the PTPSync Windows service or its management application.
 
 ## Web UI quick start
 
-Install Node.js 20+ (no npm dependencies). On a Windows x64 test computer, use the unsigned preview setup from the [release page](https://github.com/Velvet-Circuits/Velvet_Open_PTP/releases/tag/windows-client-v0.1.2-preview) after verifying its checksum, then open Windows PTP Client from the Start menu. Do not bypass OS security warnings. Alternatively, extract the appropriate preview ZIP, open Windows PowerShell, and run from the extracted directory:
+Install Node.js 20+ (no npm dependencies). On a Windows x64 test computer, use the unsigned preview setup from the [release page](https://github.com/Velvet-Circuits/Velvet_Open_PTP/releases) (choose the matching Windows release when published) after verifying its checksum, then open Windows PTP Client from the Start menu. Do not bypass OS security warnings. Alternatively, extract the appropriate preview ZIP, open Windows PowerShell, and run from the extracted directory:
 
 ```powershell
 node .\web\server.mjs

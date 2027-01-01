@@ -5,6 +5,9 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { Manager } from './manager.mjs';
+import {rangeFor,readHistory,summarizeHistory,csvHeader,csvRow} from './history.mjs';
+import {Readable} from 'node:stream';
+import {pipeline} from 'node:stream/promises';
 
 const HERE=path.dirname(fileURLToPath(import.meta.url));
 const assets=new Map([['/',['index.html','text/html; charset=utf-8']],['/app.js',['app.js','text/javascript; charset=utf-8']],['/style.css',['style.css','text/css; charset=utf-8']]]);
@@ -16,6 +19,7 @@ async function body(req) {
   const parsed=JSON.parse(text||'{}');if(!parsed||typeof parsed!=='object'||Array.isArray(parsed))throw Error('Expected JSON object');return parsed;
 }
 export function createServer({manager,token,port=8791,publicDir=path.join(HERE,'public')}) {
+  let archiveBusy=false;
   const server=http.createServer(async(req,res)=>{
     res.setHeader('Cache-Control','no-store');res.setHeader('X-Content-Type-Options','nosniff');res.setHeader('Referrer-Policy','no-referrer');res.setHeader('X-Frame-Options','DENY');res.setHeader('Content-Security-Policy',"default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");
     const expected=`127.0.0.1:${server.address()?.port??port}`;
@@ -25,6 +29,25 @@ export function createServer({manager,token,port=8791,publicDir=path.join(HERE,'
     try {
       if(req.method==='GET'&&assets.has(url.pathname)) {const [name,type]=assets.get(url.pathname);const content=await fs.readFile(path.join(publicDir,name));res.writeHead(200,{'Content-Type':type});res.end(content);return;}
       if(req.method==='GET'&&url.pathname==='/api/status') {send(res,200,manager.snapshot());return;}
+      if(req.method==='GET'&&(url.pathname==='/api/history'||url.pathname==='/api/history.csv')){
+        const csv=url.pathname.endsWith('.csv');
+        if(csv&&!validToken(req.headers.authorization,token)){send(res,401,{error:'Administrator token required'});return;}
+        const range=rangeFor(url.searchParams.get('minutes'));
+        if(archiveBusy){send(res,429,{error:'Another archive query is running; retry shortly'});return;}
+        archiveBusy=true;
+        const controller=new AbortController();res.once('close',()=>controller.abort());
+        try{
+          const records=readHistory(manager.archive.directory,range,{signal:controller.signal});
+          if(csv){
+            res.writeHead(200,{'Content-Type':'text/csv; charset=utf-8','Content-Disposition':'attachment; filename="velvet-windows-client.csv"'});
+            async function* rows(){yield csvHeader;for await(const r of records)yield csvRow(r);}
+            await pipeline(Readable.from(rows()),res,{signal:controller.signal});
+          }else{
+            const data=await summarizeHistory(records,range);if(!res.destroyed)send(res,200,{...data,archive:manager.archive.status()});
+          }
+        }finally{archiveBusy=false;}
+        return;
+      }
       if(!url.pathname.startsWith('/api/')) {send(res,404,{error:'Not found'});return;}
       // Local dashboard is read-only without the ephemeral per-launch administrator token.
       if(!validToken(req.headers.authorization,token)){send(res,401,{error:'Administrator token required'});return;}
@@ -67,7 +90,7 @@ async function main(){
     if(manager.state==='running')try{manager.requestStop();}catch{}
     for(let i=0;i<150&&['running','starting','stopping','configuring'].includes(manager.state);i++) {if(manager.state==='running'&&i===5)try{manager.requestStop();}catch{};await new Promise(r=>setTimeout(r,100));}
     if(manager.state!=='stopped'){console.error('Engine exit not confirmed. Management server remains running; no forced termination. Check the dashboard and retry.');closing=false;return;}
-    clearInterval(timer);await new Promise(resolve=>server.close(resolve));await fs.unlink(lock).catch(e=>console.error('Could not remove management lock: '+e.message));process.exitCode=0;
+    clearInterval(timer);await manager.pollLog().catch(()=>{});await manager.archive.flush();await new Promise(resolve=>server.close(resolve));await fs.unlink(lock).catch(e=>console.error('Could not remove management lock: '+e.message));process.exitCode=0;
   }
   process.on('SIGINT',()=>void shutdown());process.on('SIGTERM',()=>void shutdown());
 }

@@ -10,6 +10,7 @@ import http from 'node:http';
 import {Telemetry} from '../telemetry.mjs';
 import {Manager,validateConfig,checkPreflight} from '../manager.mjs';
 import {createServer} from '../server.mjs';
+import {readHistory,rangeFor} from '../history.mjs';
 
 const guid='{11111111-2222-3333-4444-555555555555}';
 const config={interfaceGuid:guid,domain:10,adjustClock:false,legacyTimestamp:false,allowSharedPorts:false};
@@ -36,12 +37,13 @@ test('configuration and explicit safety preflight',()=>{
   const shared={...config,allowSharedPorts:true};assert.throws(()=>checkPreflight(shared,inventory));assert.deepEqual(checkPreflight(shared,{...inventory,listeners:[{port:320}]},{shared:true}),shared);
 });
 
-async function fixture(t){const root=await fs.mkdtemp(path.join(os.tmpdir(),'velvet-management-test-'));t.after(()=>fs.rm(root,{recursive:true,force:true}));const exe=path.join(root,'fake.exe');await fs.writeFile(exe,'not executed');let child;const manager=new Manager({dataDir:root,webDir:root,engine:exe,inspect:async()=>inventory,launch:()=>{child=new EventEmitter();child.stdout=new PassThrough();child.stderr=new PassThrough();child.stdin=new PassThrough();return child;}});await manager.init();await manager.save(config);return {manager,child:()=>child};}
+async function fixture(t){const root=await fs.mkdtemp(path.join(os.tmpdir(),'velvet-management-test-'));const exe=path.join(root,'fake.exe');await fs.writeFile(exe,'not executed');let child;const manager=new Manager({dataDir:root,webDir:root,engine:exe,inspect:async()=>inventory,launch:()=>{child=new EventEmitter();child.stdout=new PassThrough();child.stderr=new PassThrough();child.stdin=new PassThrough();return child;}});t.after(async()=>{await manager.archive.flush();await fs.rm(root,{recursive:true,force:true});});await manager.init();await manager.save(config);return {manager,child:()=>child};}
 
 test('manager persists settings, reads real log lines, controls only managed child and confirms exit',async t=>{
   const {manager,child}=await fixture(t);await manager.start();await assert.rejects(manager.start());await assert.rejects(manager.save(config));child().stdout.write('STARTED 987\n');assert.equal(manager.state,'running');
   await fs.writeFile(manager.log,line.slice(0,40));await manager.pollLog();assert.equal(manager.snapshot().telemetry.sample,null);await fs.appendFile(manager.log,line.slice(40)+'\r\n');await manager.pollLog();assert.equal(manager.snapshot().telemetry.sample.offsetUs,-4.8);
   const data=once(child().stdin,'data');manager.requestStop();assert.equal(String((await data)[0]),'stop\n');assert.equal(manager.state,'stopping');child().stdout.write('STOP_SENT\nEXIT 0\n');await manager.onClose(child(),0);assert.equal(manager.state,'stopped');assert.equal(manager.snapshot().pid,null);assert.equal(manager.snapshot().exitCode,0);
+  await manager.pollLog();await manager.archive.flush();const records=[];for await(const r of readHistory(manager.archive.directory,rangeFor(10)))records.push(r);assert.equal(records.filter(r=>r.kind==='sample').length,1);assert.equal(records.find(r=>r.kind==='sample').offsetNs,-4800);assert.ok(records.some(r=>r.event==='engine_stopped'));assert.equal(new Set(records.map(r=>r.session)).size,1);
 });
 
 test('failed graceful stop and uncertain supervisor exit never launch a replacement',async t=>{
@@ -86,6 +88,10 @@ test('HTTP loopback: read only, token, host and origin validation, malformed JSO
  assert.equal((await post('/api/config',config,{'Content-Type':'application/json'})).status,401);assert.equal((await post('/api/config',config,{...headers,Origin:'https://example.com'})).status,403);
  assert.equal((await post('/api/config',{...config,domain:999})).status,400);assert.equal((await post('/api/config',{...config,domain:11})).status,200);assert.equal(manager.config.domain,11);
  assert.equal((await post('/api/inventory',{})).status,200);assert.equal((await post('/api/not-a-route',{})).status,404);assert.equal((await fetch(url+'/api/log',{headers})).status,404);
+ const history=await fetch(url+'/api/history?minutes=20');assert.equal(history.status,200);assert.equal((await history.json()).stats.ptp.count,0);
+ assert.equal((await fetch(url+'/api/history?minutes=13')).status,400);
+ assert.equal((await fetch(url+'/api/history.csv')).status,401);
+ const csv=await fetch(url+'/api/history.csv?minutes=20',{headers});assert.equal(csv.status,200);assert.match(await csv.text(),/^timestamp,ptp_offset_ns,/);
  assert.equal((await fetch(url+'/../secret.txt')).status,404);
  const hostStatus=await new Promise((resolve,reject)=>{const req=http.get(url,{headers:{Host:'example.com'}},res=>{res.resume();resolve(res.statusCode);});req.on('error',reject);});assert.equal(hostStatus,403);
 });
