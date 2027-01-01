@@ -15,7 +15,7 @@ root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 target=/opt/velvet-open-ptp/grandmaster
 install -d -m 0755 "$target" "$target/public" /etc/velvet-open-ptp
 install -m 0644 "$root"/{server.mjs,monitor.mjs,phc-collector.mjs,status-collector.mjs,admin-model.mjs,admin-manager.mjs,admin-broker.mjs,managed-model.mjs,managed-engine.mjs,package.json} "$target/"
-install -m 0644 "$root/public"/{index.html,style.css,app.js,chart-model.js,admin.js} "$target/public/"
+install -m 0644 "$root/public"/{index.html,style.css,app.js,chart-model.js,service-model.js,admin.js} "$target/public/"
 if [[ ! -e /etc/velvet-open-ptp/dashboard.env ]]; then
   install -m 0644 "$root/deploy/dashboard.env" /etc/velvet-open-ptp/dashboard.env
   sed -i "s/^VELVET_LISTEN_HOST=.*/VELVET_LISTEN_HOST=$host/" /etc/velvet-open-ptp/dashboard.env

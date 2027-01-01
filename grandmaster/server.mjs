@@ -4,9 +4,9 @@ import { fileURLToPath } from 'node:url';
 import { settingsFromEnv, collect, discoverInterfaces } from './monitor.mjs';
 import { readJson } from './admin-broker.mjs';
 
-const VERSION = '0.3.6';
+const VERSION = '0.3.7';
 const publicDir = new URL('./public/', import.meta.url);
-const ASSETS = new Map([['/', ['index.html', 'text/html; charset=utf-8']], ['/style.css', ['style.css', 'text/css; charset=utf-8']], ['/app.js', ['app.js', 'text/javascript; charset=utf-8']], ['/chart-model.js', ['chart-model.js', 'text/javascript; charset=utf-8']], ['/admin.js', ['admin.js', 'text/javascript; charset=utf-8']]]);
+const ASSETS = new Map([['/', ['index.html', 'text/html; charset=utf-8']], ['/style.css', ['style.css', 'text/css; charset=utf-8']], ['/app.js', ['app.js', 'text/javascript; charset=utf-8']], ['/chart-model.js', ['chart-model.js', 'text/javascript; charset=utf-8']], ['/service-model.js', ['service-model.js', 'text/javascript; charset=utf-8']], ['/admin.js', ['admin.js', 'text/javascript; charset=utf-8']]]);
 
 const local = ip => ['127.0.0.1','::1','::ffff:127.0.0.1'].includes(ip);
 function proxyAdmin(method,path,authorization,body){
@@ -76,7 +76,7 @@ export function createMonitorServer({ settings = settingsFromEnv(), collectFn = 
       catch{return json(400,{error:'Invalid management request.'});}
     }
     if (!['GET', 'HEAD'].includes(req.method)) { res.setHeader('Allow', 'GET, HEAD'); return json(405, { error: 'Read-only monitoring API' }); }
-    if (path === '/api/status') return json(latest ? 200 : 503, { version: VERSION, mode: 'read-only', collecting, lastFailure, intervalMs, snapshot: latest });
+    if (path === '/api/status') return json(latest ? 200 : 503, { version: VERSION, mode: 'read-only', grandmasterUnit: settings.service || null, collecting, lastFailure, intervalMs, snapshot: latest });
     if (path === '/api/history') return json(200, { points: history, phcPoints: phcHistory });
     if (path === '/api/health') return json(latest && !lastFailure ? 200 : 503, { version: VERSION, ready: Boolean(latest && !lastFailure), lastSample: latest?.timestamp ?? null });
     if(path==='/api/interfaces'){

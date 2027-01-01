@@ -15,7 +15,7 @@
     <nav aria-label="Dashboard sections">
       <a href="#overview">Overview</a><a href="#ptp">PTP clock</a><a href="#reference">NTP reference</a><a href="#hardware">Network hardware</a><a href="#alerts">Alerts</a><a href="#configuration">Configuration</a><a href="#diagnostics">Diagnostics</a>
     </nav>
-    <div class="sidebar-footer"><span class="tiny-dot"></span>Grandmaster management<br><small>v0.3.6 · MIT</small></div>
+    <div class="sidebar-footer"><span class="tiny-dot"></span>Grandmaster management<br><small>v0.3.7 · MIT</small></div>
   </aside>
   <main>
     <header id="overview" class="header"><div><div class="eyebrow">PRECISION TIME PROTOCOL</div><h1>Grandmaster</h1><p id="sample-status" aria-live="polite">Waiting for the first sample…</p></div><div class="pill" id="overall">CONNECTING</div></header>
@@ -25,6 +25,12 @@
       <article class="card metric"><h2 id="metric-phc-heading">PHC servo offset</h2><strong id="metric-phc">—</strong><small id="metric-phc-note">Requires a recent phc2sys log sample</small></article>
       <article class="card metric"><h2>Hardware timestamping</h2><strong id="metric-hw">—</strong><small id="metric-interface">Interface —</small></article>
     </section>
+    <article class="card service-control" aria-label="Grandmaster service control">
+      <div class="service-control-main"><div><div class="service-control-title"><h2>Grandmaster service</h2><span id="gm-service-state" class="pill">UNKNOWN</span></div><p id="admin-service-name" class="muted form-note">Waiting for service status.</p></div>
+      <div class="actions"><button type="button" class="primary" data-service="start" disabled>Start Grandmaster</button><button type="button" data-service="restart" disabled>Restart</button><button type="button" class="danger" data-service="stop" disabled>Stop Grandmaster</button></div></div>
+      <p id="gm-service-access" class="muted form-note">Unlock <a href="#configuration">administrator access</a> to control the service.</p>
+      <p id="gm-service-message" class="form-note" role="status" aria-live="polite" hidden></p>
+    </article>
     <div class="chart-toolbar"><label for="chart-window">History</label><select id="chart-window"><option value="10">Last 10 minutes</option><option value="20">Last 20 minutes</option></select></div>
     <section class="split charts" aria-label="Offset history">
       <article class="card"><div class="card-head"><h2>NTP last offset</h2><span class="units" id="ntp-chart-unit">µs</span></div><canvas id="ntp-chart" aria-label="NTP last offset history"></canvas><p class="muted chart-note">Chrony system clock estimate; not PTP accuracy.</p></article>
@@ -49,7 +55,6 @@
           <article class="card"><h3>Managed NTP reference sources</h3><p class="muted form-note">Add or remove Velvet-managed NTP servers. Existing Chrony sources remain untouched.</p><div id="ntp-editor" class="source-editor"></div><button id="ntp-add" type="button">Add source</button><p id="ntp-manage-note" class="muted form-note"></p></article>
         </div>
         <article class="card wide"><div class="section-head"><h3>Review changes</h3><button id="admin-preview" type="button">Preview changes</button></div><div id="preview-output" class="preview-output muted" aria-live="polite">No preview yet.</div><div class="actions"><button class="primary" id="admin-apply" type="button" disabled>Apply reviewed changes</button><button id="admin-rollback" type="button" disabled>Restore previous configuration</button></div></article>
-        <article class="card wide"><h3>Grandmaster service control</h3><p id="admin-service-name" class="muted form-note"></p><p class="muted form-note">Stopping or restarting the engine interrupts PTP distribution. Do not do this during a production session.</p><div class="actions"><button type="button" data-service="start">Start</button><button type="button" data-service="restart">Restart</button><button type="button" data-service="stop" class="danger">Stop</button></div></article>
       </div>
     </section>
     <section id="diagnostics" class="section"><div class="section-head"><h2>Diagnostics</h2><button id="download" type="button" disabled>Export snapshot</button></div><article class="card"><div id="diagnostics-list" class="diagnostics"></div></article></section>
