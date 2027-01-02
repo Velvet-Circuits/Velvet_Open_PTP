@@ -1,4 +1,4 @@
-# Velvet Open PTP Grandmaster — v0.3.7 preview
+# Velvet Open PTP Grandmaster — v0.3.8 preview
 
 A web dashboard and optional managed LinuxPTP Grandmaster with a Chrony reference. Monitoring runs as a separate, unprivileged service. There are two installation modes:
 
@@ -104,16 +104,23 @@ Enable only on a trusted host during a maintenance window:
 
 ```bash
 sudo bash deploy/enable-management.sh
-sudo cat /etc/velvet-open-ptp/admin-token
 ```
 
-The helper installs a socket-activated root broker, a dedicated socket group and a dashboard systemd drop-in; it restarts only the dashboard. It does not edit clock configurations or start/stop PTP or Chrony. The broker binds only a local Unix socket with mode 0660, uses a fixed action allowlist, requires a random 256-bit admin token, has `NoNewPrivileges=yes` and an empty capability bounding set. The root UID can still write the supported root-owned configuration files and control the selected PTP service. The UI remains a dynamic non-root user. The token is stored in a root-only file; do not share it. Browser administration is loopback-only; for remote access tunnel the administration listener:
+The helper installs a socket-activated root broker, a dedicated socket group and a dashboard systemd drop-in; it restarts only the dashboard. It does not edit clock configurations or start/stop PTP or Chrony. The broker binds only a local Unix socket with mode 0660, uses a fixed action allowlist, requires an authenticated administrator session, has `NoNewPrivileges=yes` and an empty capability bounding set. The root UID can still write the supported root-owned configuration files and control the selected PTP service. The UI remains a dynamic non-root user. The password is never stored in clear text: the broker saves a unique random salt and scrypt-derived hash in the root-only state directory. Browser administration is loopback-only; for remote access tunnel the administration listener:
 
 ```bash
 ssh -L 8789:127.0.0.1:8789 USER@GRANDMASTER_IP
 ```
 
-Open `http://127.0.0.1:8789/#configuration`, enter the admin token and review the current fields. The token is not stored in browser storage, URLs or cookies. Locking or reloading the page clears it from the UI; the local token remains valid until replaced. Do not forward the browser's admin port onto a network or expose it through a public proxy. The administration API rejects remote and cross-origin requests. Monitoring remains read-only and available on its existing binding.
+Open `http://127.0.0.1:8789/#configuration`, set and confirm an administrator password on first use (at least 12 characters, at most 256 UTF-8 bytes), or enter the existing password. The former token is removed by enable-management.sh. Passwords are never stored in browser storage or URLs. A random session identifier is held in an HttpOnly, SameSite=Strict, session cookie restricted to the administration API; it survives page reloads. The broker limits failed login attempts and expires sessions after 30 minutes idle or 12 hours total. Lock revokes the session immediately; restarting the broker revokes every session. Use only a local browser or encrypted SSH tunnel, never network plaintext HTTP for administration. Do not forward the browser's admin port onto a network or expose it through a public proxy. The administration API rejects remote and cross-origin requests. Monitoring remains read-only and available on its existing binding.
+
+To reset a forgotten password, finish any pending configuration operation, then run:
+
+```bash
+sudo bash deploy/reset-admin-password.sh
+```
+
+This resets only the administration credential and sessions, not the clock configuration or backup. Reload the local Web UI and set a new password. On upgrades run both `sudo bash deploy/install.sh` and `sudo bash deploy/enable-management.sh` to replace the old broker; existing password files survive upgrades.
 
 - Scan all detected network interfaces and inspect hardware timestamping support without selecting or changing the active NIC.
 - Edit priority1/priority2 and supported log intervals. Domain, interface, transport, delay mechanism and clock quality are intentionally read-only on adopted installs because external scripts can depend on them. Fields with duplicate or per-port definitions are not editable. Managed installations additionally edit domain, NIC, transport, delay mechanism and explicit UTC offset through a single canonical profile, with live hardware checks at preview and apply. For Managed post-restart verification the root broker uses the same fixed GET allowlist as the supervisor; the UI receives no writable-socket access. A profile edited externally is rejected rather than overwritten.
