@@ -1,4 +1,4 @@
-import { createHash, timingSafeEqual } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import { isIP } from 'node:net';
 
 // Deliberately limited for an adopted Grandmaster: domain, NIC, transport and
@@ -6,10 +6,6 @@ import { isIP } from 'node:net';
 export const PTP_FIELDS = Object.freeze({ priority1: [0,255,128], priority2: [0,255,128], logAnnounceInterval: [-3,4,1], logSyncInterval: [-4,3,0], logMinDelayReqInterval: [-4,4,0] });
 const keys = Object.keys(PTP_FIELDS);
 export const revision = (...parts) => createHash('sha256').update(JSON.stringify(parts)).digest('hex');
-export function validToken(expected, supplied) {
-  if (!/^[a-f0-9]{64}$/.test(expected || '') || !/^[a-f0-9]{64}$/.test(supplied || '')) return false;
-  return timingSafeEqual(Buffer.from(expected), Buffer.from(supplied));
-}
 export function inspectPtp(text) {
   let section = '', globalCount = 0;
   const explicit = Object.create(null), overrides = new Set(), duplicates = new Set();

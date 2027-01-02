@@ -4,15 +4,26 @@ import { fileURLToPath } from 'node:url';
 import { settingsFromEnv, collect, discoverInterfaces } from './monitor.mjs';
 import { readJson } from './admin-broker.mjs';
 
-const VERSION = '0.3.7';
+const VERSION = '0.3.8';
 const publicDir = new URL('./public/', import.meta.url);
 const ASSETS = new Map([['/', ['index.html', 'text/html; charset=utf-8']], ['/style.css', ['style.css', 'text/css; charset=utf-8']], ['/app.js', ['app.js', 'text/javascript; charset=utf-8']], ['/chart-model.js', ['chart-model.js', 'text/javascript; charset=utf-8']], ['/service-model.js', ['service-model.js', 'text/javascript; charset=utf-8']], ['/admin.js', ['admin.js', 'text/javascript; charset=utf-8']]]);
 
 const local = ip => ['127.0.0.1','::1','::ffff:127.0.0.1'].includes(ip);
+const loopbackHost=host=>/^(?:127\.0\.0\.1|localhost|\[::1\])(?::[0-9]{1,5})?$/i.test(host||'');
+const COOKIE='velvet_gm_session';
+function sessionCookie(req){
+  const values=(req.headers.cookie||'').split(';').map(x=>x.trim()).filter(x=>x.startsWith(COOKIE+'='));
+  const value=values.length===1?values[0].slice(COOKIE.length+1):'';
+  return /^[a-f0-9]{64}$/.test(value)?value:null;
+}
+function cookieValue(value){return COOKIE+'='+value+'; Path=/api/admin; HttpOnly; SameSite=Strict'+(value?'':'; Max-Age=0');}
+function sameOrigin(req){
+  return !['cross-site','same-site'].includes(req.headers['sec-fetch-site'])&&(!req.headers.origin||req.headers.origin===`http://${req.headers.host}`);
+}
 function proxyAdmin(method,path,authorization,body){
   return new Promise(resolve=>{
     const data=body===undefined?null:JSON.stringify(body);
-    const req=http.request({socketPath:'/run/velvet-open-ptp-admin.sock',method,path,headers:{authorization,...(data?{'Content-Type':'application/json','Content-Length':Buffer.byteLength(data)}:{})},timeout:600000},res=>{
+    const req=http.request({socketPath:'/run/velvet-open-ptp-admin.sock',method,path,headers:{...(authorization?{authorization}:{}),...(data?{'Content-Type':'application/json','Content-Length':Buffer.byteLength(data)}:{})},timeout:600000},res=>{
       const chunks=[];let size=0;res.on('data',chunk=>{size+=chunk.length;if(size>131072)res.destroy();else chunks.push(chunk);});
       res.on('end',()=>{try{resolve({code:res.statusCode,data:JSON.parse(Buffer.concat(chunks).toString('utf8'))});}catch{resolve({code:502,data:{error:'Invalid management response.'}});}});
       res.on('error',()=>resolve({code:502,data:{error:'Management response interrupted.'}}));
@@ -64,16 +75,37 @@ export function createMonitorServer({ settings = settingsFromEnv(), collectFn = 
     const json = (code, value) => send(code, 'application/json; charset=utf-8', JSON.stringify(value));
     let path;
     try { path = new URL(req.url, 'http://localhost').pathname; } catch { return json(400, { error: 'Malformed request' }); }
-    if(path==='/api/admin/info'&&req.method==='GET')return json(200,{enabled:adminEnabled,local:local(req.socket.remoteAddress),port:adminPort});
     if(path.startsWith('/api/admin/')){
-      if(!adminEnabled||!local(req.socket.remoteAddress))return json(403,{error:'Management is disabled or requires a local SSH tunnel.'});
-      if(!/^Bearer [a-f0-9]{64}$/.test(req.headers.authorization||''))return json(401,{error:'Admin token required.'});
+      const isLocal=local(req.socket.remoteAddress)&&loopbackHost(req.headers.host);
+      const info={enabled:adminEnabled,local:isLocal,port:adminPort};
+      const session=sessionCookie(req),authorization=session?`Bearer ${session}`:undefined;
       const action=path.slice('/api/admin'.length);
-      if(!((req.method==='GET'&&action==='/config')||(req.method==='POST'&&['/preview','/apply','/rollback','/service'].includes(action))))return json(404,{error:'Unknown management operation.'});
-      // Reject browser cross-origin requests even if an Authorization header is supplied.
-      if(req.headers['sec-fetch-site']==='cross-site'||(req.headers.origin&&req.headers.origin!==`http://${req.headers.host}`&&req.headers.origin!==`https://${req.headers.host}`))return json(403,{error:'Cross-origin management requests are not allowed.'});
-      try {const body=req.method==='POST'?await readJson(req):undefined;const reply=await adminProxy(req.method,action,req.headers.authorization,body);return json(reply.code,reply.data);}
-      catch{return json(400,{error:'Invalid management request.'});}
+      if(action==='/info'&&req.method==='GET'){
+        if(!adminEnabled||!isLocal)return json(200,info);
+        if(!sameOrigin(req))return json(403,{error:'Cross-origin management requests are not allowed.'});
+        try{
+          const reply=await adminProxy('GET','/auth/status',authorization);
+          if(reply.code!==200)return json(reply.code,reply.data);
+          return json(200,{...info,setupRequired:reply.data.setupRequired===true,authenticated:reply.data.authenticated===true});
+        }catch{return json(503,{error:'Local management broker unavailable.'});}
+      }
+      if(!adminEnabled||!isLocal)return json(403,{error:'Management is disabled or requires a local SSH tunnel.'});
+      if(!sameOrigin(req))return json(403,{error:'Cross-origin management requests are not allowed.'});
+      const authAction=['/auth/setup','/auth/login','/auth/logout'].includes(action);
+      if(!((req.method==='GET'&&action==='/config')||(req.method==='POST'&&(authAction||['/preview','/apply','/rollback','/service'].includes(action)))))return json(404,{error:'Unknown management operation.'});
+      if(!authAction&&!session)return json(401,{error:'Administrator login required.'});
+      try{
+        const body=req.method==='POST'?await readJson(req):undefined;
+        const reply=await adminProxy(req.method,action,authorization,body);
+        if(authAction&&reply.code===200){
+          if(action==='/auth/logout'){res.setHeader('Set-Cookie',cookieValue(''));return json(200,{authenticated:false});}
+          if(typeof reply.data.session!=='string'||!/^[a-f0-9]{64}$/.test(reply.data.session))return json(502,{error:'Invalid authentication response.'});
+          res.setHeader('Set-Cookie',cookieValue(reply.data.session));
+          return json(200,{authenticated:true});
+        }
+        if(!authAction&&reply.code===401)res.setHeader('Set-Cookie',cookieValue(''));
+        return json(reply.code,reply.data);
+      }catch{return json(400,{error:'Invalid management request.'});}
     }
     if (!['GET', 'HEAD'].includes(req.method)) { res.setHeader('Allow', 'GET, HEAD'); return json(405, { error: 'Read-only monitoring API' }); }
     if (path === '/api/status') return json(latest ? 200 : 503, { version: VERSION, mode: 'read-only', grandmasterUnit: settings.service || null, collecting, lastFailure, intervalMs, snapshot: latest });
