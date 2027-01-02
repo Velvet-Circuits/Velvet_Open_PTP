@@ -67,6 +67,8 @@ function locked(){
 }
 function showLogin(first){
   setupRequired=first;locked();
+  const link=el('a',first?'set the administrator password':'unlock administrator access');link.href='#configuration';
+  $('gm-service-access').replaceChildren(document.createTextNode(first?'First setup: ':'To control the service, '),link,document.createTextNode('.'));
   $('admin-password-confirm-label').hidden=!first;
   $('admin-password-confirm').required=first;
   $('admin-password').autocomplete=first?'new-password':'current-password';
