@@ -44,11 +44,15 @@ Source: "Start-WebUI.cmd"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 Name: "{group}\Windows PTP Client"; Filename: "{app}\VelvetPTP.exe"; WorkingDir: "{app}"
+Name: "{group}\Reset administrator password"; Filename: "{app}\VelvetPTP.exe"; Parameters: "--reset-password"; WorkingDir: "{app}"
 Name: "{group}\Windows PTP Client documentation"; Filename: "{app}\README.md"
 Name: "{group}\Uninstall Windows PTP Client"; Filename: "{uninstallexe}"
 
+[UninstallDelete]
+Type: files; Name: "{app}\web\admin-password.json"
+
 [Messages]
-WelcomeLabel2=This preview installs the Windows PTP client in Program Files.%n%nSetup stops Windows Time (W32Time). Windows Time will be started again when the client is uninstalled. If you explicitly configure NTP peers from the Web UI, the original peer list is backed up and restored before Windows Time starts on uninstall. Its startup configuration is not changed. The launcher requests administrator approval, and PTP must be started explicitly in the Web UI.%n%nUse this installer only on an authorized PTP client computer. Stop any previous PTP client and management server gracefully before updating. Node.js 20+ must be installed separately in Program Files.
+WelcomeLabel2=This preview installs the Windows PTP client in Program Files.%n%nSetup stops Windows Time (W32Time). Windows Time will be started again when the client is uninstalled. If you explicitly configure NTP peers from the Web UI, the original peer list is backed up and restored before Windows Time starts on uninstall. While PTP is managing the clock, Windows Time startup is temporarily disabled and the original startup mode is journaled for restoration. On first launch choose an administrator password; reset it from the Start menu with UAC. The launcher requests administrator approval, and PTP must be started explicitly in the Web UI.%n%nUse this installer only on an authorized PTP client computer. Stop any previous PTP client and management server gracefully before updating. Node.js 20+ must be installed separately in Program Files.
 
 [Code]
 var

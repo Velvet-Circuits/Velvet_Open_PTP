@@ -20,7 +20,12 @@ try {
     if ($AdjustClock) {
         $who = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
         if (-not $who.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { throw 'Clock adjustment requires elevation.' }
-        if ((Get-Service W32Time).Status -ne 'Stopped') { throw 'Stop Windows Time explicitly before active adjustment.' }
+        if ((Get-Service W32Time).Status -ne 'Stopped') { throw 'Windows Time must be stopped before active adjustment.' }
+        $guard=Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Velvet Circuits\Open PTP\Windows Client' -Name W32TimeGuardV1
+        if ($guard.W32TimeGuardV1 -notin 'auto','delayed-auto','demand' -or
+            (Get-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Services\W32Time').Start -ne 4) {
+            throw 'Exclusive Windows Time startup guard is not confirmed.'
+        }
     }
     if (-not $AllowSharedPorts -and @(Get-NetUDPEndpoint | Where-Object { $_.LocalPort -in 319,320 }).Count) { throw 'UDP 319/320 are occupied; no process was stopped.' }
     if ($LegacyTimestamp) { $env:PTPD_LEGACY_TIMESTAMP='1' } else { Remove-Item Env:PTPD_LEGACY_TIMESTAMP -ErrorAction SilentlyContinue }

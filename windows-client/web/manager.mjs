@@ -85,12 +85,17 @@ export class Manager {
     if(this.policy.active||this.policyStartPending||this.state!=='stopped'||this.child)throw Error('Clock policy already running or transitioning');
     this.ntpPlan=null;
     const c=validateConfig(this.config,this.config.clockPolicy!=='ntp-only');
-    if(c.clockPolicy==='ptp-only')return this.startNative(c,acknowledgements);
+    if(c.clockPolicy==='ptp-only'&&!c.adjustClock)return this.startNative(c,acknowledgements);
     // Check an approved adapter/ports before launching automatic PTP. NTP-only
     // does not require the PTP adapter, but the service helper checks exclusion.
     this.policyStartPending=true;
     try{
-      if(c.clockPolicy==='ptp-ntp')checkPreflight(c,await this.refresh(),acknowledgements);
+      if(c.clockPolicy!=='ntp-only'){
+        const inventory=await this.refresh();
+        // Initial preflight permits a settled running W32Time; the explicit
+        // policy acquires the exclusive guard before any active engine launch.
+        checkPreflight(c,inventory.w32time==='Running'?{...inventory,w32time:'Stopped'}:inventory,acknowledgements);
+      }
       else if(acknowledgements.clock!==true||acknowledgements.ntp!==true)throw Error('Explicit clock and NTP confirmation required');
       await this.policy.start(c,acknowledgements);return this.snapshot();
     }finally{this.policyStartPending=false;}
@@ -240,6 +245,6 @@ export class Manager {
   snapshot() {
     const policy=this.policy.snapshot();
     const overall=this.policyStartPending&&!policy.active?'starting':policy.active?(policy.phase==='fault'?'uncertain':policy.phase==='stopping'?'stopping':policy.phase==='starting'||policy.phase==='handover'?'starting':'running'):this.state;
-    return {version:'0.1.11-preview',policy,nativeState:this.state,historyArchive:this.archive.status(),config:this.config,runConfig:this.runConfig,state:overall,message:policy.active?policy.message:this.message,pid:this.pid,exitCode:this.exitCode,lastError:this.lastError,log:this.log?path.basename(this.log):null,uptimeMs:policy.active?policy.uptimeMs:this.startedAt===null?null:Math.round((this.state==='stopped'||this.state==='uncertain'?this.endedAt:this.clock())-this.startedAt),inventory:this.inventory,telemetry:this.telemetry.snapshot({running:this.state==='running'||this.state==='stopping',adjustClock:this.runConfig?.adjustClock===true})};
+    return {version:'0.1.12-preview',policy,nativeState:this.state,historyArchive:this.archive.status(),config:this.config,runConfig:this.runConfig,state:overall,message:policy.active?policy.message:this.message,pid:this.pid,exitCode:this.exitCode,lastError:this.lastError,log:this.log?path.basename(this.log):null,uptimeMs:policy.active?policy.uptimeMs:this.startedAt===null?null:Math.round((this.state==='stopped'||this.state==='uncertain'?this.endedAt:this.clock())-this.startedAt),inventory:this.inventory,telemetry:this.telemetry.snapshot({running:this.state==='running'||this.state==='stopping',adjustClock:this.runConfig?.adjustClock===true})};
   }
 }

@@ -47,10 +47,10 @@ const fresh=t=>t?.fresh===true&&t.state==='slv'&&t.master&&t.sample?.valid===tru
 // runs in one serialized operation; failures never launch a replacement writer.
 export class ClockPolicy {
   constructor(driver,{clock=()=>performance.now(),record=()=>{}}={}){
-    this.d=driver;this.now=clock;this.record=record;this.phase='stopped';this.writer='none';this.config=null;this.busy=null;this.cancel=false;this.ownedNtp=false;this.ntp=null;this.message='No automatic clock policy';this.lastNtpQuery=null;this.candidate=null;this.lastGood=null;this.activeMaster=null;this.ntpUnreadableSince=null;this.lastRetry=null;this.ntpSampleAt=null;
+    this.d=driver;this.now=clock;this.record=record;this.phase='stopped';this.writer='none';this.config=null;this.busy=null;this.cancel=false;this.ownedNtp=false;this.guardHeld=false;this.ntp=null;this.message='No automatic clock policy';this.lastNtpQuery=null;this.candidate=null;this.lastGood=null;this.activeMaster=null;this.ntpUnreadableSince=null;this.lastRetry=null;this.ntpSampleAt=null;
   }
   get active(){return this.phase!=='stopped';}
-  snapshot(){return {phase:this.phase,writer:this.writer,active:this.active,recoveryRequired:this.recoveryRequired===true,message:this.message,config:this.config,ntp:this.ntp&&this.ntpSampleAt!==null&&this.now()-this.ntpSampleAt>15000?{...this.ntp,valid:false,offsetNs:null,status:'NTP TELEMETRY STALE'}:this.ntp,
+  snapshot(){return {phase:this.phase,writer:this.writer,active:this.active,windowsTimeGuard:this.guardHeld,recoveryRequired:this.recoveryRequired===true,message:this.message,config:this.config,ntp:this.ntp&&this.ntpSampleAt!==null&&this.now()-this.ntpSampleAt>15000?{...this.ntp,valid:false,offsetNs:null,status:'NTP TELEMETRY STALE'}:this.ntp,
     candidateMaster:this.candidate?.master??null,candidateSeconds:this.candidate?Math.floor((this.now()-this.candidate.since)/1000):0,
     lossSeconds:this.lossSince==null?null:Math.floor((this.now()-this.lossSince)/1000),uptimeMs:this.active&&this.startedAt!=null?Math.round(this.now()-this.startedAt):null};}
   event(event,detail){this.record({kind:'event',event,detail,session:this.id,monotonicSec:(this.now()-this.startedAt)/1000},this.config);}
@@ -58,7 +58,7 @@ export class ClockPolicy {
   run(work){if(this.busy)return this.busy;this.busy=Promise.resolve().then(work).finally(()=>{this.busy=null;});return this.busy;}
   async start(c,ack){
     if(this.active||this.busy)throw Error('Clock policy already active or transitioning');
-    if(ack.clock!==true||ack.ntp!==true)throw Error('Explicit PTP/NTP clock adjustment and Windows Time peer confirmation required');
+    if(ack.clock!==true||(c.clockPolicy!=='ptp-only'&&ack.ntp!==true))throw Error('Explicit PTP/NTP clock adjustment and Windows Time peer confirmation required');
     if(c.allowSharedPorts&&ack.shared!==true)throw Error('Explicit shared-port confirmation required');
     if(c.fastInitialSync&&ack.fastStep!==true)throw Error('Explicit fast initial clock step confirmation required');
     this.initialFastAvailable=c.fastInitialSync===true;this.activeFastAllowed=false;this.fastReacquisitionUsed=false;this.ptpAcquireLimitMs=PTP_ACQUIRE_LIMIT_MS;
@@ -66,18 +66,32 @@ export class ClockPolicy {
     this.transition('starting','none','Checking trusted Windows Time configuration');
     return this.run(async()=>{
       try{
-        await this.d.service('Check',c);
+        if(c.clockPolicy!=='ptp-only')await this.d.service('Check',c);
         if(this.cancel)return;
         if(c.clockPolicy==='ntp-only'){await this.enterNtp();return;}
+        await this.acquireGuard(true);
         this.transition('probe','none','Acquiring PTP in monitor-only mode');
         await this.tryMonitor();
       }catch(e){await this.cleanupFault(e);throw e;}
     });
   }
+  async acquireGuard(running){
+    this.guardHeld=true; // uncertain replies still require recovery
+    const s=await this.d.service(running?'GuardAcquireRunning':'GuardAcquire',this.config);
+    if(s.state!=='Stopped'||s.guarded!==true||s.ptpd?.length!==0)throw Error('Exclusive Windows Time guard not confirmed');
+    this.event('windows_time_guard',{held:true,startupMode:s.startupMode});
+  }
+  async releaseGuard(){
+    if(!this.guardHeld)return;
+    const s=await this.d.service('GuardRelease',this.config);
+    if(s.guarded!==false||s.ptpd?.length!==0)throw Error('Windows Time guard release not confirmed');
+    this.guardHeld=false;this.event('windows_time_guard',{held:false,startupMode:s.startupMode});
+  }
   fail(e){this.ntp=this.ntp?{...this.ntp,valid:false,status:'UNVERIFIED'}:null;this.transition('fault','uncertain','Handover blocked: '+String(e.message||e));}
   async cleanupFault(e){
     try{await this.d.stopNative();}catch{}
     if(this.ownedNtp){try{const s=await this.d.service('Stop',this.config);if(s.state==='Stopped')this.ownedNtp=false;}catch{}}
+    try{if(this.d.native().state==='stopped')await this.releaseGuard();}catch(restore){e=Error(String(e.message||e)+'; guard recovery: '+restore.message);}
     this.fail(e);
   }
   async verifyStopped(){
@@ -113,7 +127,8 @@ export class ClockPolicy {
     // have started the service. Stop must verify restoration before another writer.
     this.ownedNtp=true;
     const s=await this.d.service('Start',this.config);
-    if(s.state!=='Running')throw Error('Windows Time start not confirmed');
+    if(s.state!=='Running'||s.guarded!==false)throw Error('Windows Time start or guard release not confirmed');
+    this.guardHeld=false;
     this.ntpStarted=this.now();this.lastNtpQuery=null;this.ntpUnreadableSince=null;this.ntp=null;this.lastRetry=null;
     this.transition('ntp','ntp','Windows Time running; awaiting a verified NTP source');
     if(!this.cancel)await this.tryMonitor();
@@ -122,11 +137,11 @@ export class ClockPolicy {
     await this.d.stopNative();this.candidate=null;
     if(this.ownedNtp){
       this.transition('handover','ntp','PTP recovered; stopping Windows Time');
-      const s=await this.d.service('Stop',this.config);
-      if(s.state!=='Stopped')throw Error('Windows Time stop not confirmed');
+      await this.acquireGuard(true);
       this.ownedNtp=false;this.ntp=null;
     }
     await this.verifyStopped();
+    if(!this.guardHeld)throw Error('Windows Time guard not held');
     if(this.cancel)return;
     this.transition('handover','none','Windows Time stopped; starting active PTP');
     const fast=this.initialFastAvailable===true;this.initialFastAvailable=false;this.activeFastAllowed=fast;this.fastReacquisitionUsed=false;this.ptpAcquireLimitMs=PTP_ACQUIRE_LIMIT_MS;
@@ -179,6 +194,7 @@ export class ClockPolicy {
           // Do not stop a service started externally. Release only our writer.
           await this.d.stopNative();throw Error('Windows Time was started externally; PTP stopped');
         }
+        if(!this.ownedNtp&&s.guarded!==true){await this.d.stopNative();throw Error('Windows Time startup guard changed externally; PTP stopped');}
         if(this.ownedNtp&&s.state!=='Running')throw Error('Windows Time no longer running');
         const t=this.d.native().telemetry,now=this.now();
         if(this.phase==='ptp'||this.phase==='ptp-acquiring'){
@@ -208,7 +224,7 @@ export class ClockPolicy {
         if(this.phase==='probe'){
           const qualified=this.observe(t);
           if(qualified&&(!this.recoveryRequired||now-this.candidate.since>=this.config.recoverySeconds*1000)){await this.enterPtp(this.candidate.master);return;}
-          if(now-this.lossSince>=this.config.lossSeconds*1000){await this.enterNtp();return;}
+          if(this.config.clockPolicy!=='ptp-only'&&now-this.lossSince>=this.config.lossSeconds*1000){await this.enterNtp();return;}
           if(n.state==='stopped')await this.tryMonitor();
         }
       }catch(e){
@@ -233,6 +249,7 @@ export class ClockPolicy {
       try{const s=await this.d.service('State',this.config);
       if(!Array.isArray(s.ptpd)||s.ptpd.length)throw Error('PTP process still present; stop not confirmed');}
       catch(e){this.fail(e);throw e;}
+      try{await this.releaseGuard();}catch(e){this.fail(e);throw e;}
       this.ntp=null;this.transition('stopped','none','Managed clock writers stopped');this.cancel=false;
     });
   }

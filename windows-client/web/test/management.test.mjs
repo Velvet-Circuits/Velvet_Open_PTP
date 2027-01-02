@@ -117,3 +117,18 @@ test('fast step diagnostics invalidate pre-step samples and archive the event on
   t.ingest('FASTSTEP status=applied correction_ns=-200000000');assert.equal(t.snapshot().sample.valid,true);
   assert.equal(records.filter(r=>r.event==='fast_initial_step'&&r.detail.status==='applied').length,1);
 });
+
+test('password login requires same origin and grants revocable access',async t=>{
+ const {AdminAuth,makeVerifier}=await import('../admin-auth.mjs');
+ const {manager}=await fixture(t);const password='test-password-only';const auth=new AdminAuth(await makeVerifier(password));
+ const server=createServer({manager,auth,port:0});await new Promise(r=>server.listen(0,'127.0.0.1',r));t.after(()=>new Promise(r=>server.close(r)));
+ const url='http://127.0.0.1:'+server.address().port,headers={'Content-Type':'application/json',Origin:url};
+ const post=(route,data,h=headers)=>fetch(url+route,{method:'POST',headers:h,body:JSON.stringify(data)});
+ assert.equal((await post('/api/unlock',{password},{'Content-Type':'application/json'})).status,403);
+ assert.equal((await post('/api/unlock',{password},{...headers,Origin:'https://example.com'})).status,403);
+ assert.equal((await post('/api/config',config)).status,401);
+ const login=await post('/api/unlock',{password});assert.equal(login.status,200);const {token}=await login.json();const session={...headers,Authorization:'Bearer '+token};
+ assert.equal((await post('/api/inventory',{},session)).status,200);
+ assert.equal((await post('/api/lock',{},session)).status,200);
+ assert.equal((await post('/api/inventory',{},session)).status,401);
+});

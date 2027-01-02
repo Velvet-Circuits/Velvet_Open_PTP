@@ -62,3 +62,33 @@ $script:backup=[pscustomobject]@{version=1;original='time.windows.com,0x9';appli
 $script:current=$script:backup.pending;$null=Restore-Peers
 Assert ($script:current -ceq 'time.windows.com,0x9' -and $null -eq $script:backup) 'pending write can be restored'
 'Windows Time peer transaction mock checks: PASS'
+
+
+# Guard tests exercise the production functions against mock SCM/registry.
+foreach($name in 'Guard-Check','Acquire-Guard','Release-Guard') {
+    $def=$ast.Find({param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name},$true)
+    if(!$def){throw "Missing function $name"}
+    . ([ScriptBlock]::Create($def.Extent.Text))
+}
+$script:allowed=$true;$script:installed=$true;$script:guard=$null;$script:mode='auto';$script:time='Stopped';$script:ptpd=@()
+function Require-Standalone { if (!$script:allowed) { throw 'policy' } }
+function Read-State { [ordered]@{ state=$script:time;ptpd=$script:ptpd;startupMode=$script:mode;guarded=($null -ne $script:guard -and $script:mode -eq 'disabled') } }
+function Read-Guard { return $script:guard }
+function Write-Guard([string]$Mode) { $script:guard=$Mode }
+function Clear-Guard { $script:guard=$null }
+function Read-Startup { return $script:mode }
+function Set-Startup([string]$Mode) { Assert ($null -ne $script:guard) 'journal before SCM write';$script:mode=$Mode }
+function Stop-Time { Assert ($script:mode -eq 'disabled') 'disable before stop';$script:time='Stopped' }
+foreach($originalMode in 'auto','delayed-auto','demand'){
+    $script:mode=$originalMode;$script:time='Running'
+    $s=Acquire-Guard $true
+    Assert ($s.guarded -and $s.state -eq 'Stopped' -and $script:guard -eq $originalMode) 'acquire'
+    $s=Release-Guard
+    Assert (!$s.guarded -and $script:mode -eq $originalMode -and $null -eq $script:guard) 'restore exact startup'
+}
+$script:mode='disabled';Refuses {Acquire-Guard $false}
+$script:mode='auto';$script:time='Stopped';$null=Acquire-Guard $false
+$script:ptpd=@(17);Refuses {Release-Guard};Assert ($script:guard -eq 'auto') 'retain journal while ptpd exists'
+$script:ptpd=@();$script:mode='demand';Refuses {Release-Guard};Assert ($script:guard -eq 'auto') 'retain on external change'
+$script:mode='disabled';$null=Release-Guard;Assert ($script:mode -eq 'auto') 'recover surviving journal'
+'Windows Time startup guard mock checks: PASS'
