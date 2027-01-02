@@ -57,7 +57,13 @@ test('modern ethtool timestamp provider and bridge capabilities',()=>{
 });
 test('local dashboard and validation API using synthetic fixture', async()=>{
  const snapshot={timestamp:new Date().toISOString(),ptp:summarize(parsePmc(pmc)),systemServo:null,services:[],errors:[],status:'PHC tracking — system unverified'};
- const server=createServer({collectFn:async()=>snapshot,discoverFn:async()=>[],managedProfileFn:async()=>null,pollMs:50000,adminAvailableFn:async()=>true,adminFn:async(token,action,data)=>({code:200,data:{action,data}})});
+ const server=createServer({collectFn:async()=>snapshot,discoverFn:async()=>[],managedProfileFn:async()=>null,pollMs:50000,adminAvailableFn:async()=>true,adminFn:async(session,action,data)=>{
+    if(action==='info')return {code:200,data:{configured:true,authenticated:session==='a'.repeat(64)}};
+    if(action==='login')return data.password==='example password'?{code:200,data:{session:'a'.repeat(64)}}:{code:401,data:{error:'Invalid password'}};
+    if(action==='logout')return {code:200,data:{authenticated:false}};
+    if(session!=='a'.repeat(64))return {code:401,data:{error:'Session required'}};
+    return {code:200,data:{action,data}};
+ }});
  server.listen(0,'127.0.0.1');await once(server,'listening');const addr='http://127.0.0.1:'+server.address().port;
  try{
   const page=await fetch(addr);assert.equal(page.status,200);assert.match(await page.text(),/Linux Client/);assert.equal((await fetch(addr+'/history-view.mjs')).status,200);
@@ -67,11 +73,22 @@ test('local dashboard and validation API using synthetic fixture', async()=>{
   assert.equal((await post(profile)).status,200);assert.equal((await post({...profile,domain:-1})).status,400);
   assert.equal((await fetch(addr+'/api/profile/preview',{method:'POST',headers:{origin:'https://example.com','content-type':'application/json'},body:JSON.stringify(profile)})).status,403);
   assert.equal((await fetch(addr+'/api/start',{method:'POST'})).status,405);
-  const admin=(action,body,token='a'.repeat(64),origin=addr)=>fetch(addr+'/api/admin/'+action,{method:'POST',headers:{origin,'content-type':'application/json',authorization:'Bearer '+token},body:JSON.stringify(body)});
-  assert.equal((await admin('status',{},'invalid')).status,401);
-  assert.equal((await admin('status',{},'a'.repeat(64),'https://example.com')).status,403);
-  assert.equal((await admin('arbitrary',{})).status,405);
-  assert.deepEqual(await (await admin('service',{action:'start'})).json(),{action:'service',data:{action:'start'}});
+  const admin=(action,body,cookie='',origin=addr,authorization='')=>fetch(addr+'/api/admin/'+action,{method:'POST',headers:{origin,'content-type':'application/json',cookie,authorization},body:JSON.stringify(body)});
+  const info=await (await fetch(addr+'/api/admin/info')).json();assert.deepEqual(info,{enabled:true,configured:true,authenticated:false});
+  assert.equal((await admin('status',{},'','', 'Bearer '+'a'.repeat(64))).status,403);
+  assert.equal((await admin('status',{},'',addr,'Bearer '+'a'.repeat(64))).status,401);
+  assert.equal((await admin('login',{password:'example password'},'','https://example.com')).status,403);
+  assert.equal((await admin('login',{password:'incorrect'})).status,401);
+  const login=await admin('login',{password:'example password'});
+  assert.equal(login.status,200);assert.deepEqual(await login.json(),{authenticated:true});
+  const header=login.headers.get('set-cookie');assert.match(header,/HttpOnly/);assert.match(header,/SameSite=Strict/);
+  const cookie=header.split(';')[0];
+  assert.deepEqual(await (await fetch(addr+'/api/admin/info',{headers:{cookie}})).json(),{enabled:true,configured:true,authenticated:true});
+  assert.equal((await admin('status',{},cookie,'https://example.com')).status,403);
+  assert.equal((await admin('arbitrary',{},cookie)).status,405);
+  assert.deepEqual(await (await admin('service',{action:'start'},cookie)).json(),{action:'service',data:{action:'start'}});
+  const logout=await admin('logout',{},cookie);assert.equal(logout.status,200);assert.match(logout.headers.get('set-cookie'),/Max-Age=0/);
+  assert.equal((await fetch(addr+'/api/status')).status,200);
  }finally{server.close();server.closeAllConnections();await once(server,'close');}
 });
 test('persistent history retains extrema, statistics, events and native CSV rows',async()=>{

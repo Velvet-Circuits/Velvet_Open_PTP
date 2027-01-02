@@ -25,7 +25,7 @@ for target in /opt/velvet-open-ptp "$dest" "$dest/public" "$config"; do
   fi
 done
 install -d -m 0755 "$dest" "$dest/public" "$config"
-for file in managed.py telemetry.py fallback.py server.mjs monitor.mjs model.mjs admin.mjs history.mjs package.json; do
+for file in managed.py auth.py telemetry.py fallback.py server.mjs monitor.mjs model.mjs admin.mjs history.mjs package.json; do
   [[ ! -L "$dest/$file" ]] || die "Unexpected symlink: $dest/$file"
   install -o root -g root -m 0644 "$src/$file" "$dest/$file"
 done
@@ -33,12 +33,15 @@ for file in index.html app.js style.css history-view.mjs; do
   [[ ! -L "$dest/public/$file" ]] || die "Unexpected symlink: $dest/public/$file"
   install -o root -g root -m 0644 "$src/public/$file" "$dest/public/$file"
 done
+password="$config/admin-password.json"
 token="$config/admin-token"
-[[ ! -L "$token" && ! -L "$config/profile.json" ]] || die 'Unexpected configuration symlink.'
-if [[ ! -e "$token" ]]; then
-  (umask 077; /usr/bin/python3 -I -c 'import secrets,sys; open(sys.argv[1],"x").write(secrets.token_hex(32)+"\n")' "$token")
+[[ ! -L "$password" && ! -L "$token" && ! -L "$config/profile.json" ]] || die 'Unexpected configuration symlink.'
+if [[ -e "$password" ]]; then
+  [[ -f "$password" && "$(stat -c '%u:%g:%a' "$password")" == '0:0:600' ]] || die 'Unexpected password verifier permissions.'
 fi
-[[ "$(stat -c '%u:%g:%a' "$token")" == '0:0:600' ]] && grep -Eq '^[0-9a-f]{64}$' "$token" || die 'Unexpected administration token permissions or format.'
+if [[ -e "$token" ]]; then
+  [[ -f "$token" && "$(stat -c '%u:%g:%a' "$token")" == '0:0:600' ]] || die 'Unexpected legacy token permissions.'
+fi
 systemctl stop velvet-ptp-client-web.service velvet-ptp-client-admin.socket velvet-ptp-client-admin.service 2>/dev/null || true
 install -m 0644 "$src/deploy/velvet-ptp-client.service" "$src/deploy/velvet-ptp-client-admin.socket" "$src/deploy/velvet-ptp-client-admin.service" /etc/systemd/system/
 install -d -m 0755 /etc/systemd/system/velvet-ptp-client-admin.socket.d
@@ -72,5 +75,8 @@ systemctl enable --now velvet-ptp-client-admin.socket velvet-ptp-client-web.serv
 sleep 1
 systemctl is-active --quiet velvet-ptp-client-web.service || die 'Dashboard startup failed. Inspect journalctl -u velvet-ptp-client-web.'
 echo 'Management dashboard installed: http://127.0.0.1:8790'
-echo 'Retrieve the token locally: sudo cat /etc/velvet-ptp-client/admin-token'
+# The previous broker is stopped and no longer accepts the legacy token.
+if [[ -f "$token" ]]; then rm -- "$token"; fi
+echo 'Set an administration password on first Web UI access, or sign in with the existing password.'
+echo 'Reset locally: sudo /usr/bin/python3 -I /opt/velvet-open-ptp/linux-client/managed.py reset-password'
 echo 'The clock service was not started or enabled. Configure and unlock the dashboard.'

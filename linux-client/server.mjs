@@ -8,6 +8,13 @@ import {collect,discoverInterfaces} from './monitor.mjs';
 import {defaults,renderProfile} from './model.mjs';
 import {managementAvailable,adminRequest,getManagedProfile,managedSnapshot} from './admin.mjs';
 import {historyDirectory,rangeFor,readHistory,summarizeHistory,csvHeader,csvRow} from './history.mjs';
+const cookieName='velvet_ptp_admin';
+const cookieAttrs='; Path=/api/admin; HttpOnly; SameSite=Strict';
+const sessionPattern=/^[0-9a-f]{64}$/;
+function sessionCookie(headers){
+  const values=(headers.cookie??'').split(';').map(x=>x.trim()).filter(x=>x.startsWith(cookieName+'=')).map(x=>x.slice(cookieName.length+1));
+  return values.length===1&&sessionPattern.test(values[0])?values[0]:null;
+}
 const assets={'/':['index.html','text/html'], '/app.js':['app.js','text/javascript'], '/history-view.mjs':['history-view.mjs','text/javascript'], '/style.css':['style.css','text/css']};
 export function createServer({settings={domain:10,mode:'hardware'},collectFn=collect,discoverFn=discoverInterfaces,pollMs=1000,adminFn=adminRequest,managedProfileFn=getManagedProfile,managedCollectFn=managedSnapshot,adminAvailableFn=managementAvailable,historyDir=historyDirectory}={}){
   let snapshot=null,history=[],error=null,closed=false,timer;
@@ -28,14 +35,29 @@ export function createServer({settings={domain:10,mode:'hardware'},collectFn=col
     if(!/^127\.0\.0\.1(?::\d+)?$/.test(req.headers.host??''))return json(403,{error:'Use 127.0.0.1 or an SSH tunnel.'});
     const url=new URL(req.url,'http://127.0.0.1'),path=url.pathname;
     try{
-      if(req.method==='GET'&&path==='/api/admin/info')return json(200,{enabled:await adminAvailableFn()});
-      if(req.method==='POST'&&['/api/admin/status','/api/admin/apply','/api/admin/service'].includes(path)){
+      const clearCookie=()=>res.setHeader('Set-Cookie',cookieName+'='+cookieAttrs+'; Max-Age=0');
+      if(req.method==='GET'&&path==='/api/admin/info'){
+        if(!await adminAvailableFn())return json(200,{enabled:false,configured:false,authenticated:false});
+        const reply=await adminFn(sessionCookie(req.headers),'info',{});
+        if(reply.code!==200)return json(reply.code,{error:'Administration unavailable; check local broker or reset the password.'});
+        if(!reply.data.authenticated&&sessionCookie(req.headers))clearCookie();
+        return json(200,{enabled:true,configured:reply.data.configured===true,authenticated:reply.data.authenticated===true});
+      }
+      if(req.method==='POST'&&['/api/admin/setup','/api/admin/login','/api/admin/logout','/api/admin/status','/api/admin/apply','/api/admin/service'].includes(path)){
         if(req.headers.origin!=='http://'+req.headers.host||req.headers['content-type']!=='application/json')return json(403,{error:'Local browser only'});
-        const token=(req.headers.authorization??'').match(/^Bearer ([0-9a-f]{64})$/)?.[1];
-        if(!token)return json(401,{error:'Administration token required.'});
+        const action=path.slice('/api/admin/'.length),session=sessionCookie(req.headers);
+        if(['status','apply','service'].includes(action)&&!session)return json(401,{error:'Management session required.'});
         let body='';for await(const chunk of req){body+=chunk;if(body.length>8192)return json(413,{error:'Request too large'});}
-        const data=JSON.parse(body);
-        const reply=await adminFn(token,path.slice('/api/admin/'.length),data);
+        let data;try{data=JSON.parse(body);}catch{return json(400,{error:'Invalid JSON request'});}
+        if(action==='logout')clearCookie();
+        const reply=await adminFn(session,action,data);
+        if(reply.code===401&&session)clearCookie();
+        if(['setup','login'].includes(action)&&reply.code===200){
+          const issued=reply.data.session;
+          if(typeof issued!=='string'||!sessionPattern.test(issued))return json(502,{error:'Invalid management response'});
+          res.setHeader('Set-Cookie',cookieName+'='+issued+cookieAttrs);
+          return json(200,{authenticated:true});
+        }
         return json(reply.code,reply.data);
       }
       if(req.method==='POST'&&path==='/api/profile/preview'){
@@ -44,7 +66,7 @@ export function createServer({settings={domain:10,mode:'hardware'},collectFn=col
         return json(200,{config:renderProfile(JSON.parse(body))});
       }
       if(req.method!=='GET')return json(405,{error:'Method not allowed'});
-      if(path==='/api/status')return json(200,{version:'0.2.8',settings:liveSettings,snapshot,error,pollMs});
+      if(path==='/api/status')return json(200,{version:'0.2.9',settings:liveSettings,snapshot,error,pollMs});
       if(path==='/api/history'){
         const range=rangeFor(url.searchParams.get('minutes'));
         return json(200,{...await summarizeHistory(records(range),range),persistent:!!liveSettings.managed});

@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: MIT
 """Restricted local management broker and clock supervisor."""
 import datetime
-import hmac
+import getpass
 import json
 import os
 import pathlib
@@ -21,11 +21,12 @@ import stat
 # application directory is added for our telemetry module.
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from telemetry import Telemetry, parse_sample
+from auth import PasswordAuth, write_record, password_bytes
 from fallback import POLICY_DEFAULTS, validate_policy, SourceSelector, ClockOwner, chrony_args, parse_ntp_tracking
 
 CONFIG = pathlib.Path("/etc/velvet-ptp-client")
 PROFILE = CONFIG / "profile.json"
-TOKEN = CONFIG / "admin-token"
+PASSWORD = CONFIG / "admin-password.json"
 RUN = pathlib.Path("/run/velvet-ptp-client")
 UNIT = "velvet-ptp-client.service"
 SYSTEM_UNITS = ("systemd-timesyncd.service", "chrony.service", "chronyd.service", "ntp.service", "ntpsec.service", "openntpd.service")
@@ -671,14 +672,9 @@ class Handler(socketserver.StreamRequestHandler):
             if len(raw) > 16384 or not raw.endswith(b"\n"):
                 raise ValueError("Invalid request length.")
             request = json.loads(raw)
-            if type(request) is not dict or set(request) != {"token", "action", "data"}:
+            if type(request) is not dict or set(request) != {"session", "action", "data"}:
                 raise ValueError("Invalid request.")
-            supplied = request["token"]
-            expected = TOKEN.read_text().strip()
-            if type(supplied) is not str or not re.fullmatch(r"[0-9a-f]{64}", supplied) or not re.fullmatch(r"[0-9a-f]{64}", expected) or not hmac.compare_digest(supplied, expected):
-                code, result = 401, {"error": "Invalid administration token."}
-            else:
-                result, code = action(request["action"], request["data"]), 200
+            code, result = self.server.auth.handle(request["session"], request["action"], request["data"], action)
         except (ValueError, RuntimeError, OSError, subprocess.TimeoutExpired) as exc:
             result = {"error": str(exc)[:500]}
         self.wfile.write((json.dumps({"code": code, "data": result}) + "\n").encode())
@@ -690,7 +686,23 @@ def broker():
     with socketserver.UnixStreamServer("", Handler, bind_and_activate=False) as server:
         server.socket.close()
         server.socket = socket.socket(fileno=3)
+        server.auth = PasswordAuth(PASSWORD)
         server.serve_forever()
+
+def reset_password():
+    if not sys.stdin.isatty():
+        raise SystemExit("Run password reset interactively in a terminal.")
+    first = getpass.getpass("New administration password (12–128 characters): ")
+    second = getpass.getpass("Confirm new password: ")
+    if first != second:
+        raise SystemExit("Passwords do not match; unchanged.")
+    try:
+        password_bytes(first, new=True)
+        write_record(PASSWORD, first, replace=True)
+    except (ValueError, OSError, RuntimeError) as exc:
+        raise SystemExit(str(exc)) from None
+    print("Administration password reset. Existing sessions are revoked; clock service unchanged.")
+
 
 if __name__ == "__main__":
     if os.geteuid() != 0:
@@ -699,5 +711,7 @@ if __name__ == "__main__":
         engine()
     elif sys.argv[1:] == ["broker"]:
         broker()
+    elif sys.argv[1:] == ["reset-password"]:
+        reset_password()
     else:
         raise SystemExit("Unknown invocation.")

@@ -152,6 +152,7 @@ printf 'Node.js: %s (%s)\n' "$("$node" --version)" "$node"
 "$node" --test
 bash test/install-runtime.test.sh
 python3 -B test/test_managed.py
+python3 -B test/test_auth.py
 python3 -B test/test_apparmor.py
 if (( managed )); then
   sudo bash deploy/install-management.sh "$(id -un)" "$(readlink -f -- "$node")"

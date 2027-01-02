@@ -3,7 +3,7 @@ import {drawHistoryChart,renderQualitySummary,scaleText,DEFAULT_TOLERANCE_NS} fr
 const $=id=>document.getElementById(id);
 const show=(id,v)=>$(id).textContent=v??'—';
 const micro=n=>Number.isFinite(n)?(n/1000).toFixed(3)+' µs':'—';
-const fetchJson=async(path,options)=>{const r=await fetch(path,options);const j=await r.json();if(!r.ok)throw Error(j.error??'Request failed');return j;};
+const fetchJson=async(path,options)=>{const r=await fetch(path,options);const j=await r.json();if(!r.ok){const e=Error(j.error??'Request failed');e.status=r.status;throw e;}return j;};
 let historyData=null,interfaces=[],generated=null,historyTimer,historyRequest=0;
 const chartOptions=()=>({scale:$('offsetScale').value==='auto'?null:Number($('offsetScale').value),tolerance:Number($('offsetTolerance').value)||DEFAULT_TOLERANCE_NS,trend:$('showMedian').checked});
 function renderPlots(){
@@ -56,22 +56,29 @@ $('download').addEventListener('click',()=>{if(!generated)return;const url=URL.c
 void refresh();
 void loadHistory();
 
-let adminToken='',adminState=null,adminBusy=false;
+let adminAuthenticated=false,authMode='checking',adminState=null,adminBusy=false;
+const adminPost=(action,data={})=>fetchJson('/api/admin/'+action,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});
+const managedSettings=['interface','profileDomain','timestamping','transport','mechanism','announce','sync','delayReq','utcExpected','syncSystem','clockPolicy'];
 const adminIds=['apply','start','stop','restart','enableBoot','disableBoot'];
 function policyName(p){return {'ptp-only':'PTP only','ntp-only':'NTP only','ptp-preferred':'PTP preferred · NTP fallback'}[p]??'PTP only';}
 const draftProfile=()=>({interface:$('interface').value,domain:$('profileDomain').valueAsNumber,timestamping:$('timestamping').value,transport:$('transport').value,delay:$('mechanism').value,announce:$('announce').valueAsNumber,sync:$('sync').valueAsNumber,delayReq:$('delayReq').valueAsNumber,syncSystemClock:$('syncSystem').checked,expectedUtcOffset:$('utcExpected').valueAsNumber,clockPolicy:$('clockPolicy').value,ntpPrimary:$('ntpPrimary').value.trim(),ntpSecondary:$('ntpSecondary').value.trim(),ptpLossSeconds:$('ptpLossSeconds').valueAsNumber,ptpRecoverySeconds:$('ptpRecoverySeconds').valueAsNumber});
 function policyFields(){const policy=$('clockPolicy').value,ntp=policy!=='ptp-only',auto=policy==='ptp-preferred';
-  $('ntpPrimary').disabled=!ntp;$('ntpPrimary').required=ntp;$('ntpSecondary').disabled=!ntp;
-  $('ptpLossSeconds').disabled=!auto;$('ptpRecoverySeconds').disabled=!auto;
-  $('interface').required=policy!=='ntp-only';$('profile').querySelector('button[type="submit"]').disabled=policy==='ntp-only';
+  const locked=authMode!=='unmanaged'&&(!adminAuthenticated||!adminState);
+  for(const id of managedSettings)$(id).disabled=locked;
+  $('ntpPrimary').disabled=locked||!ntp;$('ntpPrimary').required=ntp;$('ntpSecondary').disabled=locked||!ntp;
+  $('ptpLossSeconds').disabled=locked||!auto;$('ptpRecoverySeconds').disabled=locked||!auto;
+  $('interface').required=policy!=='ntp-only';$('profile').querySelector('button[type="submit"]').disabled=locked||policy==='ntp-only';
+  $('download').disabled=locked||!generated;
   if(adminState)show('ntpAvailability',adminState.ntpAvailable?'Chrony available. Only one managed system clock writer may run. Automatic fallback requires hardware PTP.':'Chrony unavailable. Install with: bash install.sh --managed --with-ntp');
 }
 $('clockPolicy').addEventListener('change',policyFields);policyFields();
 function adminButtons(){
-  const unlocked=!!adminToken&&!!adminState&&!adminBusy;
+  const unlocked=adminAuthenticated&&!!adminState&&!adminBusy;
   for(const id of adminIds)$(id).disabled=!unlocked;
-  $('unlock').disabled=adminBusy||!!adminToken;
-  $('lock').disabled=adminBusy||!adminToken;
+  $('unlock').disabled=adminBusy||adminAuthenticated||!['setup','login'].includes(authMode);
+  $('lock').disabled=adminBusy||!adminAuthenticated;
+  $('adminPassword').disabled=$('adminConfirmation').disabled=adminBusy;
+  policyFields();
   if(!unlocked)return;
   const active=adminState.active==='active',idle=['inactive','failed'].includes(adminState.active);
   $('apply').disabled=!idle||adminState.boot;$('start').disabled=!idle||!adminState.profile;
@@ -98,21 +105,80 @@ function showAdmin(s,loadProfile=false){
   adminButtons();
 }
 async function adminCall(action,data={},load=false){
-  if(adminBusy||!adminToken)return;
+  if(adminBusy||!adminAuthenticated)return;
   adminBusy=true;adminButtons();
   try{
-    const s=await fetchJson('/api/admin/'+action,{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+adminToken},body:JSON.stringify(data)});
+    const s=await adminPost(action,data);
     showAdmin(s,load);
     if(action!=='status')show('adminMessage','Completed: '+(action==='service'?data.action:action));
     else if(load)show('adminMessage','Management unlocked.');
   }catch(e){
     show('adminMessage',e.message);
-    if(action==='status'&&!adminState){adminToken='';}
+    if(e.status===401){lockView();authMode='login';renderAuth();show('authMessage','Session expired or revoked. Enter the password again.');}
+    else if(action==='status'){adminState=null;}
   }finally{adminBusy=false;adminButtons();}
 }
-try{const info=await fetchJson('/api/admin/info');show('managementNote',info.enabled?'Enter the local administrator token to unlock configuration and service controls.':'Management broker unavailable. Run the updated installation procedure.');$('unlock').disabled=!info.enabled;}catch{show('managementNote','Management availability could not be checked.');}
-$('unlock').addEventListener('click',()=>{const token=$('adminToken').value.trim();if(!/^[a-f0-9]{64}$/.test(token)){show('adminMessage','Enter the 64-character administrator token.');return;}adminToken=token;$('adminToken').value='';void adminCall('status',{},true);});
-$('lock').addEventListener('click',()=>{adminToken='';adminState=null;show('engineState','Locked');show('bootState','Boot: unknown');show('engineLog','Unlock management to view the recent journal.');show('adminMessage','Management locked. Clock service unchanged.');adminButtons();});
+function lockView(){
+  adminAuthenticated=false;adminState=null;generated=null;
+  $('preview').hidden=true;show('preview','');show('formMessage','');
+  show('engineState','Locked');$('engineState').className='pill';
+  show('managedBadge','Locked');show('bootState','Boot: unknown');
+  show('managedProfile','Unlock management to view the applied profile.');
+  show('clockConflicts','');show('ntpAvailability','Unlock management to check Chrony availability.');
+  show('engineLog','Unlock management to view the recent journal.');
+  adminButtons();
+}
+function renderAuth(){
+  const setup=authMode==='setup',enabled=setup||authMode==='login';
+  $('authForm').hidden=!enabled||adminAuthenticated;
+  $('lockActions').hidden=!adminAuthenticated;
+  $('confirmationLabel').hidden=!setup;
+  $('adminConfirmation').required=setup;
+  $('adminPassword').minLength=setup?12:1;
+  $('adminPassword').autocomplete=setup?'new-password':'current-password';
+  $('adminPassword').placeholder=setup?'At least 12 characters':'Enter administration password';
+  show('unlock',setup?'Set password and unlock':'Unlock management');
+  show('authBadge',adminAuthenticated?'Unlocked':setup?'Setup required':authMode==='unmanaged'?'Monitor only':'Locked');
+  $('authBadge').className='pill '+(adminAuthenticated?'good':'warn');
+  show('managementNote',adminAuthenticated?'Management unlocked. Lock when finished.':setup?'First access: set an administration password to enable configuration. Monitoring stays available.':authMode==='login'?'Enter your administration password to unlock configuration and service controls.':authMode==='unmanaged'?'Management broker unavailable. Run the managed installation to enable configuration.':'Administration unavailable. Monitoring remains available.');
+  adminButtons();
+}
+async function refreshAuth(){
+  try{
+    const info=await fetchJson('/api/admin/info');
+    authMode=!info.enabled?'unmanaged':info.configured?'login':'setup';
+    adminAuthenticated=info.authenticated===true;
+    if(!adminAuthenticated)lockView();
+    renderAuth();
+    if(adminAuthenticated)await adminCall('status',{},true);
+  }catch(e){authMode='error';lockView();renderAuth();show('authMessage',e.message);}
+}
+renderAuth();
+$('authForm').addEventListener('submit',async e=>{
+  e.preventDefault();
+  if(adminBusy||adminAuthenticated||!['setup','login'].includes(authMode))return;
+  const setup=authMode==='setup',password=$('adminPassword').value,confirmation=$('adminConfirmation').value;
+  if(setup&&password!==confirmation){show('authMessage','Passwords do not match.');return;}
+  $('adminPassword').value='';$('adminConfirmation').value='';
+  adminBusy=true;adminButtons();
+  try{
+    const response=await adminPost(setup?'setup':'login',setup?{password,confirmation}:{password});
+    if(response.authenticated!==true)throw Error('Authentication failed.');
+    adminAuthenticated=true;authMode='login';renderAuth();show('authMessage',setup?'Password configured.':'');
+  }catch(e){
+    show('authMessage',e.message);
+    if(e.status===409){adminBusy=false;await refreshAuth();}
+  }finally{adminBusy=false;renderAuth();}
+  if(adminAuthenticated)await adminCall('status',{},true);
+});
+$('lock').addEventListener('click',async()=>{
+  if(adminBusy)return;
+  adminBusy=true;adminButtons();
+  try{await adminPost('logout');show('authMessage','Management locked. Clock service unchanged.');}
+  catch(e){show('authMessage','Could not confirm session revocation: '+e.message);}
+  finally{adminBusy=false;lockView();authMode='login';renderAuth();}
+});
+await refreshAuth();
 $('apply').addEventListener('click',()=>{if(!$('profile').reportValidity()||!$('utcExpected').reportValidity()||!['ntpPrimary','ntpSecondary','ptpLossSeconds','ptpRecoverySeconds'].every(id=>$(id).reportValidity()))return;const p=draftProfile();
   if(p.clockPolicy!=='ptp-only'&&!p.syncSystemClock){show('adminMessage','NTP policies require explicit Synchronize system clock opt-in.');return;}
   if(p.clockPolicy==='ptp-preferred'&&p.timestamping!=='hardware'){show('adminMessage','PTP preferred requires hardware timestamping in this preview.');return;}
@@ -124,4 +190,4 @@ for(const id of ['start','stop','restart','enableBoot','disableBoot']){
     if(action==='enable'&&!confirm('Start this applied client profile automatically at boot?'))return;
     void adminCall('service',{action});});
 }
-setInterval(()=>{if(adminToken&&!adminBusy)void adminCall('status');},6000);
+setInterval(()=>{if(adminAuthenticated&&!adminBusy)void adminCall('status');},6000);

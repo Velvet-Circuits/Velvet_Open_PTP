@@ -8,11 +8,11 @@ const policyDefaults={clockPolicy:'ptp-only',ntpPrimary:'',ntpSecondary:'',ptpLo
 export const normalizeProfile=p=>Object.keys(policyDefaults).every(k=>!Object.hasOwn(p,k))?{...p,...policyDefaults}:p;
 const profilesEqual=(a,b)=>a&&b&&Object.keys(a).length===Object.keys(b).length&&Object.keys(a).every(k=>Object.hasOwn(b,k)&&a[k]===b[k]);
 export async function managementAvailable(){try{await access(socket);return true;}catch{return false;}}
-export function adminRequest(token,action,data){
+export function adminRequest(session,action,data){
   return new Promise(resolve=>{
     let response='',ended=false;
     const finish=(code,data)=>{if(ended)return;ended=true;client.destroy();resolve({code,data});};
-    const client=net.createConnection(socket,()=>client.write(JSON.stringify({token,action,data})+'\n'));
+    const client=net.createConnection(socket,()=>client.write(JSON.stringify({session,action,data})+'\n'));
     client.setTimeout(50000);
     client.on('timeout',()=>finish(504,{error:'Management action timed out; inspect status before retrying.'}));
     client.on('error',()=>finish(503,{error:'Local management broker unavailable.'}));

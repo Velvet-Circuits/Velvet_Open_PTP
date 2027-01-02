@@ -1,4 +1,4 @@
-# Velvet Open PTP Linux Client — v0.2.8 managed development preview
+# Velvet Open PTP Linux Client — v0.2.9 managed development preview
 
 MIT-licensed client dashboard and configuration generator for LinuxPTP. Target: Ubuntu 24.04 and 26.04, initially a single-interface ordinary clock. LinuxPTP and ethtool are separate system dependencies; they are not redistributed. The client can work independently of the Grandmaster and Windows component.
 
@@ -10,15 +10,17 @@ Stop any previously launched foreground dashboard with Ctrl+C. From the updated 
 bash install.sh --managed
 ```
 
-The installer installs the dependencies, runs tests, and installs the root-owned management backend, a password-token-protected Unix socket and the dashboard as a system service running as the installing non-root user. The dashboard and socket start immediately and on boot; the clock engine is **not** started or enabled by the installer. Existing clock services are not disabled or replaced. Installation refuses an already running Velvet clock engine or another process occupying port 8790.
+The installer installs the dependencies, runs tests, and installs the root-owned management backend, a restricted Unix socket with password-authenticated management and the dashboard as a system service running as the installing non-root user. The dashboard and socket start immediately and on boot; the clock engine is **not** started or enabled by the installer. Existing clock services are not disabled or replaced. Installation refuses an already running Velvet clock engine or another process occupying port 8790.
 
-Open http://127.0.0.1:8790 (or use an SSH tunnel). Obtain the administration token locally:
+Open http://127.0.0.1:8790 (or use an SSH tunnel). At first access, **Administration** prompts you to create and confirm a password (12–128 characters). Complete setup immediately on the trusted local encoder: the first local visitor to complete setup chooses the password. Subsequent visits use **Unlock management**. Dashboard, history and monitoring remain available without authentication. The root broker saves a unique salted scrypt verifier in `/etc/velvet-ptp-client/admin-password.json` (root-only mode 0600), never the plaintext password. The browser has an HttpOnly, SameSite=Strict session cookie; the broker stores only hashed random session identifiers in memory, expires them after 30 minutes idle (active dashboard polling keeps the session alive) or 12 hours total, and revokes them on lock, broker restart or password reset. Five failed login attempts in one minute temporarily block further attempts. The HTTP listener remains loopback-only; for remote management use an SSH tunnel or remote desktop, never expose it publicly.
+
+To reset the password locally with administrator privileges, use the interactive command:
 
 ```bash
-sudo cat /etc/velvet-ptp-client/admin-token
+sudo /usr/bin/python3 -I /opt/velvet-open-ptp/linux-client/managed.py reset-password
 ```
 
-Do not share this token. Enter it in **Managed client → Administration token**, then select **Unlock management**. Set the NIC, PTP domain, timestamping, transport and intervals in Client configuration. Domain 10, UDPv4, E2E and log intervals 1/0/0 are the starting Velvet GM settings. Set the expected TAI−UTC offset (37 seconds only if independently confirmed for your GM). Select system-clock synchronization explicitly if required; otherwise hardware mode adjusts only the selected dedicated NIC PHC, and software mode remains free-running.
+Enter and confirm the new password. The verifier is replaced atomically and old sessions stop being valid; the clock service and profile remain unchanged. Upgrade from token-based versions preserves the profile and boot configuration, removes the obsolete token, and prompts for initial password setup. Future upgrades preserve the password verifier. Set the NIC, PTP domain, timestamping, transport and intervals in Client configuration. Domain 10, UDPv4, E2E and log intervals 1/0/0 are the starting Velvet GM settings. Set the expected TAI−UTC offset (37 seconds only if independently confirmed for your GM). Select system-clock synchronization explicitly if required; otherwise hardware mode adjusts only the selected dedicated NIC PHC, and software mode remains free-running.
 
 1. **Apply configuration** saves and validates the profile in a root-owned JSON file. It requires the clock engine stopped and boot startup disabled.
 2. **Start** activates the dedicated client service. The supervisor checks NIC capabilities and refuses existing PTP processes; system-clock synchronization also refuses known active NTP/time services. No existing time service is automatically stopped or disabled.
