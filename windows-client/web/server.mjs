@@ -3,7 +3,8 @@ import fs from 'node:fs/promises';
 import { createReadStream } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { randomBytes, timingSafeEqual } from 'node:crypto';
+import { timingSafeEqual } from 'node:crypto';
+import {AdminAuth,readVerifier} from './admin-auth.mjs';
 import { Manager } from './manager.mjs';
 import {rangeFor,readHistory,summarizeHistory,csvHeader,csvRow} from './history.mjs';
 import {Readable} from 'node:stream';
@@ -18,7 +19,9 @@ async function body(req) {
   let text='';for await(const chunk of req){text+=chunk.toString();if(text.length>16384)throw Error('Request body too large');}
   const parsed=JSON.parse(text||'{}');if(!parsed||typeof parsed!=='object'||Array.isArray(parsed))throw Error('Expected JSON object');return parsed;
 }
-export function createServer({manager,token,port=8791,publicDir=path.join(HERE,'public')}) {
+export function createServer({manager,token,auth,port=8791,publicDir=path.join(HERE,'public')}) {
+  // token injection is retained only for existing isolated server unit tests.
+  const authorized=header=>auth?auth.authorized(header):typeof token==='string'&&validToken(header,token);
   let archiveBusy=false;
   const server=http.createServer(async(req,res)=>{
     res.setHeader('Cache-Control','no-store');res.setHeader('X-Content-Type-Options','nosniff');res.setHeader('Referrer-Policy','no-referrer');res.setHeader('X-Frame-Options','DENY');res.setHeader('Content-Security-Policy',"default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");
@@ -31,7 +34,7 @@ export function createServer({manager,token,port=8791,publicDir=path.join(HERE,'
       if(req.method==='GET'&&url.pathname==='/api/status') {send(res,200,manager.snapshot());return;}
       if(req.method==='GET'&&(url.pathname==='/api/history'||url.pathname==='/api/history.csv')){
         const csv=url.pathname.endsWith('.csv');
-        if(csv&&!validToken(req.headers.authorization,token)){send(res,401,{error:'Administrator token required'});return;}
+        if(csv&&!authorized(req.headers.authorization)){send(res,401,{error:'Administrator login required'});return;}
         const range=rangeFor(url.searchParams.get('minutes'));
         if(archiveBusy){send(res,429,{error:'Another archive query is running; retry shortly'});return;}
         archiveBusy=true;
@@ -49,8 +52,13 @@ export function createServer({manager,token,port=8791,publicDir=path.join(HERE,'
         return;
       }
       if(!url.pathname.startsWith('/api/')) {send(res,404,{error:'Not found'});return;}
-      // Local dashboard is read-only without the ephemeral per-launch administrator token.
-      if(!validToken(req.headers.authorization,token)){send(res,401,{error:'Administrator token required'});return;}
+      if(req.method==='POST'&&url.pathname==='/api/unlock'&&auth){
+        if(req.headers.origin!==`http://${expected}`){send(res,403,{error:'Same-origin login required'});return;}
+        const input=await body(req);
+        try{send(res,200,{token:await auth.login(input.password)});}catch(e){send(res,401,{error:e.message});}return;
+      }
+      // Local dashboard remains read-only without an authenticated in-memory session.
+      if(!authorized(req.headers.authorization)){send(res,401,{error:'Administrator login required'});return;}
       if(req.method==='GET'&&url.pathname==='/api/log'){
         if(!manager.log){send(res,404,{error:'No current run log'});return;}
         const info=await fs.stat(manager.log);res.writeHead(200,{'Content-Type':'text/plain; charset=utf-8','Content-Disposition':`attachment; filename="${path.basename(manager.log)}"`,'Content-Length':info.size});
@@ -58,6 +66,7 @@ export function createServer({manager,token,port=8791,publicDir=path.join(HERE,'
       }
       if(req.method!=='POST'){send(res,405,{error:'Method not allowed'});return;}
       const input=await body(req);
+      if(url.pathname==='/api/lock'){auth?.logout(req.headers.authorization);send(res,200,{ok:true});return;}
       if(url.pathname==='/api/unlock'){send(res,200,{ok:true});return;}
       if(url.pathname==='/api/inventory'){send(res,200,await manager.refresh());return;}
       if(url.pathname==='/api/config'){send(res,200,await manager.save(input));return;}
@@ -78,13 +87,14 @@ async function main(){
   const port=Number(process.env.VELVET_PTP_PORT||8791);if(!Number.isInteger(port)||port<1024||port>65535)throw Error('Invalid VELVET_PTP_PORT');
   const engine=path.resolve(process.env.VELVET_PTP_ENGINE||path.join(HERE,'..','ptpd.exe'));
   const dataDir=path.resolve(process.env.VELVET_PTP_DATA||path.join(process.env.LOCALAPPDATA||HERE,'Velvet','OpenPTP','WindowsClient'));
+  const auth=new AdminAuth(await readVerifier());
   const manager=new Manager({dataDir,webDir:HERE,engine});await manager.init();
   const lock=path.join(dataDir,'management.lock');
   let handle;try {handle=await fs.open(lock,'wx',0o600);await handle.writeFile(String(process.pid)+'\n');await handle.close();}catch(e){if(e.code==='EEXIST')throw Error(`Management lock exists: ${lock}. Verify that previous server AND ptpd are stopped before removing a stale lock manually.`);throw e;}
-  const token=randomBytes(32).toString('hex');const server=createServer({manager,token,port});
+  const server=createServer({manager,auth,port});
   try {await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(port,'127.0.0.1',resolve);});}
   catch(e){await fs.unlink(lock).catch(()=>{});throw e;}
-  console.log(`Velvet Open PTP Windows Client\nDashboard: http://127.0.0.1:${port}\nAdmin token: ${token}\nEngine: ${engine}\nData: ${dataDir}\nEngine is NOT started automatically.`);
+  console.log(`Velvet Open PTP Windows Client\nDashboard: http://127.0.0.1:${port}\nAdministrator access: use your configured password\nEngine: ${engine}\nData: ${dataDir}\nEngine is NOT started automatically.`);
   const timer=setInterval(()=>void manager.pollLog(),500);
   // Policy ticks never overlap, and never rely on the browser being open.
   const policyTimer=setInterval(()=>void manager.tickPolicy().catch(e=>{manager.lastError='Clock policy: '+e.message;}),2000);

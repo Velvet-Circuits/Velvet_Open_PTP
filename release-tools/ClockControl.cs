@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 // The installed x64 application's elevated launcher and setup lifecycle helper.
-// No startup-type changes, scheduled tasks, service creation or forced process termination.
+// Temporary journaled Windows Time startup guard; no scheduled-task edits or forced process termination.
 using System;
 using System.Diagnostics;
 using System.IO;
@@ -18,6 +18,7 @@ namespace Velvet.Setup {
         void Forget();
         void CheckIdle();
         void CheckCanRestore();
+        void RecoverGuard(bool resume = false);
         bool HasPeerBackup();
         void CheckPeerRestore();
         void RestorePeers();
@@ -30,6 +31,7 @@ namespace Velvet.Setup {
         // 10 means a fresh acquisition; 0 means an existing installation was upgraded.
         internal static int Install(IClock clock) {
             clock.CheckIdle();
+            clock.RecoverGuard();
             clock.CheckCanRestore();
             bool fresh = !clock.InitialRunning().HasValue;
             if (fresh) clock.Remember(clock.Running());
@@ -59,6 +61,7 @@ namespace Velvet.Setup {
         }
         internal static void Release(IClock clock) {
             clock.CheckIdle();
+            clock.RecoverGuard();
             if (!clock.InitialRunning().HasValue) {
                 if (clock.HasPeerBackup()) throw new InvalidOperationException("Windows Time peer backup exists without a valid installation lease; restore requires manual recovery.");
                 return;
@@ -81,6 +84,7 @@ namespace Velvet.Setup {
             clock.CheckIdle();
             if (!clock.InitialRunning().HasValue)
                 throw new InvalidOperationException("No setup ownership marker. Repair the machine-wide installation first.");
+            clock.RecoverGuard();
             clock.CheckCanRestore();
             // Windows triggers or reboot may have restarted W32Time since installation.
             clock.Stop();
@@ -122,12 +126,17 @@ namespace Velvet.Setup {
             // The mutex serializes our installed launcher and setup operations. Also
             // reject old previews/portable instances and unknown ptpd.exe ownership.
             using (ManagementObjectSearcher q = new ManagementObjectSearcher(
-                "SELECT Name,CommandLine,ProcessId FROM Win32_Process WHERE Name='ptpd.exe' OR Name='node.exe'")) {
+                "SELECT Name,CommandLine,ProcessId FROM Win32_Process WHERE Name='ptpd.exe' OR Name='node.exe' OR Name='powershell.exe'")) {
                 using (ManagementObjectCollection result = q.Get()) {
                     foreach (ManagementObject proc in result) {
                         using (proc) {
                             string name = Convert.ToString(proc["Name"]);
                             string command = proc["CommandLine"] as string;
+                            if (String.Equals(name, "powershell.exe", StringComparison.OrdinalIgnoreCase)) {
+                                if (!String.IsNullOrEmpty(command) && (command.IndexOf("Run-Engine.ps1", StringComparison.OrdinalIgnoreCase) >= 0 || command.IndexOf("Manage-WindowsTime.ps1", StringComparison.OrdinalIgnoreCase) >= 0))
+                                    throw new InvalidOperationException("A native supervisor or Windows Time operation is still active; wait for its exit.");
+                                continue;
+                            }
                             if (String.Equals(name, "ptpd.exe", StringComparison.OrdinalIgnoreCase) ||
                                 String.IsNullOrEmpty(command) ||
                                 command.IndexOf("server.mjs", StringComparison.OrdinalIgnoreCase) >= 0 ||
@@ -139,7 +148,19 @@ namespace Velvet.Setup {
                 }
             }
         }
+        private bool HasGuard() {
+            using (RegistryKey h = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry64))
+            using (RegistryKey k = h.OpenSubKey(Key, false)) return k != null && k.GetValue("W32TimeGuardV1") != null;
+        }
+        public void RecoverGuard(bool resume = false) {
+            if (!HasGuard()) return;
+            CheckIdle();
+            RunPeerRestore("GuardRelease");
+            if (HasGuard()) throw new InvalidOperationException("Windows Time startup recovery not confirmed.");
+            if (resume) Start();
+        }
         public void CheckCanRestore() {
+            if (HasGuard()) { RunPeerRestore("GuardCheck"); return; }
             using (RegistryKey k = Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Services\W32Time")) {
                 object mode = k == null ? null : k.GetValue("Start");
                 if (!(mode is int) || (((int)mode != 2) && ((int)mode != 3)))
@@ -152,10 +173,9 @@ namespace Velvet.Setup {
                 return k != null && k.GetValue(PeerBackup) != null;
         }
         private void RunPeerRestore(string action) {
-            string directory = AppDomain.CurrentDomain.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar);
-            string expected = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "Velvet Open PTP Windows Client");
-            if (!String.Equals(Path.GetFullPath(directory), Path.GetFullPath(expected), StringComparison.OrdinalIgnoreCase))
-                throw new InvalidOperationException("Peer restoration requires the protected Program Files installation.");
+            // Setup may invoke this helper from its temporary directory, but only the
+            // protected, already installed PowerShell payload can restore the journal.
+            string directory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "Velvet Open PTP Windows Client");
             string script = Path.Combine(directory, @"web\Manage-WindowsTime.ps1");
             if (!File.Exists(script)) throw new InvalidOperationException("Window Time restoration helper missing; repair the installation before uninstall.");
             string powershell = Path.Combine(Environment.SystemDirectory, @"WindowsPowerShell\v1.0");
@@ -258,6 +278,43 @@ namespace Velvet.Setup {
                     throw new InvalidOperationException("A supported Node.js 20+ runtime is required.");
             }
         }
+        private static string PasswordJson(string password) {
+            // JSON string literal without additional framework dependencies.
+            System.Text.StringBuilder json = new System.Text.StringBuilder("\"");
+            foreach (char c in password) json.Append("\\u" + ((int)c).ToString("x4"));
+            return json.Append("\"").ToString();
+        }
+        private static void ConfigurePassword(string directory, bool reset) {
+            string verifier = Path.Combine(directory, @"web\admin-password.json");
+            if (!reset && File.Exists(verifier)) return;
+            using (Form form = new Form()) {
+                form.Text = reset ? "Reset administrator password" : "Set administrator password";
+                form.StartPosition = FormStartPosition.CenterScreen;
+                form.FormBorderStyle = FormBorderStyle.FixedDialog; form.MaximizeBox = false; form.MinimizeBox = false;
+                form.ClientSize = new System.Drawing.Size(440, 190);
+                Label l1 = new Label { Text = "Administrator password (at least 8 characters)", Left = 16, Top = 18, Width = 400 };
+                TextBox p1 = new TextBox { Left = 16, Top = 42, Width = 408, UseSystemPasswordChar = true, MaxLength = 128 };
+                Label l2 = new Label { Text = "Confirm password", Left = 16, Top = 76, Width = 400 };
+                TextBox p2 = new TextBox { Left = 16, Top = 100, Width = 408, UseSystemPasswordChar = true, MaxLength = 128 };
+                Button ok = new Button { Text = "Save password", Left = 194, Top = 146, Width = 120 };
+                Button cancel = new Button { Text = "Cancel", Left = 324, Top = 146, Width = 100, DialogResult = DialogResult.Cancel };
+                ok.Click += delegate {
+                    if (p1.Text.Length < 8 || p1.Text != p2.Text) {
+                        MessageBox.Show(form, "Use at least 8 characters and enter the same password twice."); return;
+                    }
+                    form.DialogResult = DialogResult.OK;
+                };
+                form.Controls.AddRange(new Control[]{l1,p1,l2,p2,ok,cancel});form.AcceptButton=ok;form.CancelButton=cancel;
+                if (form.ShowDialog() != DialogResult.OK) throw new OperationCanceledException("Password setup cancelled.");
+                ProcessStartInfo info = NodeInfo("\"" + Path.Combine(directory, @"web\admin-auth.mjs") + "\" --set-password", directory);
+                info.RedirectStandardInput = true;info.CreateNoWindow = true;
+                using (Process p = Process.Start(info)) {
+                    p.StandardInput.Write(PasswordJson(p1.Text));p.StandardInput.Close();
+                    p1.Clear();p2.Clear();
+                    if (!p.WaitForExit(30000) || p.ExitCode != 0) throw new InvalidOperationException("Password setup failed.");
+                }
+            }
+        }
         private static int Launch(IClock clock) {
             string directory = AppDomain.CurrentDomain.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar);
             string expected = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "Velvet Open PTP Windows Client");
@@ -266,13 +323,23 @@ namespace Velvet.Setup {
             string server = Path.Combine(directory, @"web\server.mjs");
             if (!File.Exists(server)) throw new InvalidOperationException("Web UI payload is missing. Repair the installation.");
             CheckNode();
+            clock.CheckIdle();
+            ConfigurePassword(directory, false);
             Lease.PrepareLaunch(clock);
             Console.WriteLine("Velvet Open PTP Windows Client - administrator mode");
             Console.WriteLine("Windows Time stopped. Start PTP explicitly from the Web UI.");
             Console.CancelKeyPress += delegate(object sender, ConsoleCancelEventArgs e) { e.Cancel = true; };
             using (Process p = Process.Start(NodeInfo("\"" + server + "\"", directory))) {
                 p.WaitForExit();
-                return p.ExitCode;
+                int result = p.ExitCode;
+                // The native supervisor handles EOF. Wait for confirmed absence
+                // of both processes before restoring a surviving guard journal.
+                for (int i=0; ; i++) {
+                    try { clock.CheckIdle(); break; }
+                    catch { if(i>=30) throw; Thread.Sleep(500); }
+                }
+                clock.RecoverGuard(true);
+                return result;
             }
         }
         public static int Main(string[] args) {
@@ -294,6 +361,10 @@ namespace Velvet.Setup {
                             case "--install": CheckNode(); return Lease.Install(clock);
                             case "--rollback": Lease.Rollback(clock); return 0;
                             case "--uninstall": Lease.Release(clock); return 0;
+                            case "--reset-password":
+                                clock.CheckIdle(); CheckNode();
+                                string dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "Velvet Open PTP Windows Client");
+                                ConfigurePassword(dir, true); return 0;
                             case "--launch": return Launch(clock);
                             default: throw new ArgumentException("Unknown lifecycle operation.");
                         }
@@ -319,6 +390,7 @@ namespace Velvet.Setup {
             public void Remember(bool initial) { marker = initial; }
             public void Forget() { marker = null; }
             public void CheckIdle() { if (busy) throw new Exception("busy"); }
+            public void RecoverGuard(bool resume = false) {}
             public void CheckCanRestore() { if (disabled) throw new Exception("disabled"); }
             public bool HasPeerBackup() { return peerBackup; }
             public void CheckPeerRestore() { if (peerConflict) throw new Exception("external peers"); }

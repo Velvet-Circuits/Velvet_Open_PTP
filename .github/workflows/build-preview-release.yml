@@ -139,6 +139,7 @@ jobs:
           if ($win32[0].Name -ne "Velvet_Open_PTP_Windows_$version-preview_Win32.zip") { throw 'Mismatched package versions' }
           # Reject incomplete portable/UI payloads before creating any installer.
           $requiredFiles = @('ptpd.exe','licenses/Velvet-LICENSE.txt','web/package.json','web/server.mjs','web/manager.mjs','web/telemetry.mjs','web/history.mjs','web/Run-Engine.ps1','web/Inspect-Windows.ps1','web/EngineSupervisor.cs','web/public/index.html','web/public/style.css','web/public/app.js')
+          if ([version]$version -ge [version]'0.1.12') { $requiredFiles += @('web/admin-auth.mjs','web/test/admin-auth.test.mjs') }
           if ([version]$version -ge [version]'0.1.7') { $requiredFiles += @('web/Manage-WindowsTime.ps1','web/ntp-probe.mjs','web/test/windows-time-peers.ps1','web/test/windows-time-peers.test.mjs') }
           foreach ($zip in $zips) {
             $archive = [System.IO.Compression.ZipFile]::OpenRead($zip.FullName)
@@ -160,11 +161,11 @@ jobs:
           $manifestFile = Join-Path $PWD 'tooling/release-tools/ClockControl.manifest'
           $clockTest = Join-Path $env:RUNNER_TEMP 'velvet-clock-test.exe'
           $clockControl = Join-Path $env:RUNNER_TEMP 'VelvetPTP.exe'
-          & $csc /nologo /target:exe /platform:x64 "/out:$clockTest" /reference:System.Management.dll /reference:System.ServiceProcess.dll /reference:System.Windows.Forms.dll "$clockSource"
+          & $csc /nologo /target:exe /platform:x64 "/out:$clockTest" /reference:System.Management.dll /reference:System.ServiceProcess.dll /reference:System.Windows.Forms.dll /reference:System.Drawing.dll "$clockSource"
           if ($LASTEXITCODE -ne 0) { throw 'Clock lifecycle helper test compilation failed' }
           & $clockTest --self-test
           if ($LASTEXITCODE -ne 0) { throw 'Clock lifecycle mock tests failed' }
-          & $csc /nologo /target:exe /platform:x64 "/out:$clockControl" "/win32manifest:$manifestFile" /reference:System.Management.dll /reference:System.ServiceProcess.dll /reference:System.Windows.Forms.dll "$clockSource"
+          & $csc /nologo /target:exe /platform:x64 "/out:$clockControl" "/win32manifest:$manifestFile" /reference:System.Management.dll /reference:System.ServiceProcess.dll /reference:System.Windows.Forms.dll /reference:System.Drawing.dll "$clockSource"
           if ($LASTEXITCODE -ne 0 -or -not (Test-Path $clockControl -PathType Leaf)) { throw 'Elevated launcher build failed' }
           & $iscc "/DPayloadDir=$payload" "/DOutputDir=$dist" "/DVersion=$version" "/DClockControl=$clockControl" (Join-Path $PWD 'tooling/release-tools/WindowsClient.iss')
           if ($LASTEXITCODE -ne 0 -or -not (Test-Path "$dist/Velvet_Open_PTP_Windows_$version-preview_x64_Setup.exe")) { throw 'Setup build failed' }

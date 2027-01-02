@@ -1,10 +1,10 @@
 # SPDX-License-Identifier: MIT
 # Fixed, local-only Windows Time operations for the explicit managed NTP policy.
 # Explicit Configure/Restore changes ONLY the manual NtpServer REG_SZ while stopped.
-# Other actions never edit configuration. No domain/GPO, provider or startup-type changes.
+# PTP guard temporarily disables SCM startup and restores the protected original mode. No domain/GPO changes.
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory=$true)][ValidateSet('State','Check','Start','Stop','Status','Plan','Configure','RestoreCheck','Restore')][string]$Action,
+    [Parameter(Mandatory=$true)][ValidateSet('State','Check','Start','Stop','Status','Plan','Configure','RestoreCheck','Restore','GuardAcquire','GuardAcquireRunning','GuardRelease','GuardCheck')][string]$Action,
     [string]$Primary='',
     [string]$Secondary='',
     [string]$ExpectedCurrentBase64=''
@@ -16,7 +16,8 @@ $w32tm=Join-Path ([Environment]::SystemDirectory) 'w32tm.exe'
 function Read-State {
     $s=Get-Service -Name W32Time -ErrorAction Stop
     $p=@(Get-Process -ErrorAction Stop | Where-Object { $_.ProcessName -eq 'ptpd' } | ForEach-Object { $_.Id })
-    return [ordered]@{state=[string]$s.Status;ptpd=$p}
+    $mode=Read-Startup
+    return [ordered]@{state=[string]$s.Status;ptpd=$p;startupMode=$mode;guarded=($mode -eq 'disabled' -and (Test-GuardMarker))}
 }
 function Normalize-Peer([string]$Name) {
     $n=$Name.Trim().TrimEnd('.').ToLowerInvariant()
@@ -28,15 +29,18 @@ function Normalize-Peer([string]$Name) {
     }
     return $n
 }
-function Require-Environment {
+function Require-Standalone {
     # Conservative preview: don't assume or override domain/GPO time policy.
     if ((Get-CimInstance Win32_ComputerSystem -ErrorAction Stop).PartOfDomain) { throw 'Automatic Windows Time fallback is not supported on domain-joined computers in this preview.' }
     if (Test-Path -LiteralPath 'HKLM:\SOFTWARE\Policies\Microsoft\W32Time') { throw 'Windows Time policy exists; automatic fallback will not change or override it.' }
+}
+function Require-Environment {
+    Require-Standalone
     $parameters=Get-ItemProperty -LiteralPath "$base\Parameters"
     $service=Get-ItemProperty -LiteralPath $base
     $client=Get-ItemProperty -LiteralPath "$base\TimeProviders\NtpClient"
     $server=Get-ItemProperty -LiteralPath "$base\TimeProviders\NtpServer"
-    if ($service.Start -notin 2,3) { throw 'Windows Time startup configuration must be Manual or Automatic.' }
+    if ($service.Start -notin 2,3 -and !($service.Start -eq 4 -and (Test-GuardMarker))) { throw 'Windows Time startup configuration must be Manual or Automatic.' }
     if ($parameters.Type -ne 'NTP' -or $client.Enabled -ne 1 -or $server.Enabled -ne 0) { throw 'Use an existing manual NTP client configuration (Type=NTP, NtpClient enabled, NtpServer disabled).' }
     foreach($p in Get-ChildItem -LiteralPath "$base\TimeProviders") {
         if ($p.PSChildName -notin 'NtpClient','NtpServer','VMICTimeProvider') {
@@ -87,6 +91,83 @@ function Require-Installed {
         $marker=$k.GetValue('InitialW32TimeRunning')
         if ($marker -isnot [int] -or $marker -notin 0,1) { throw 'No valid setup ownership marker. Repair the machine-wide installation first.' }
     } finally { $k.Dispose() }
+}
+# Record the original startup type in protected HKLM before changing SCM.
+$guardName='W32TimeGuardV1'
+function Read-Startup {
+    $v=Get-ItemProperty -LiteralPath $base
+    switch ($v.Start) {
+        2 { if ($v.DelayedAutoStart -eq 1) { return 'delayed-auto' }; return 'auto' }
+        3 { return 'demand' }
+        4 { return 'disabled' }
+        default { throw 'Unsupported Windows Time startup type.' }
+    }
+}
+function Read-Guard {
+    $k=Open-MachineKey $leaseKey $false
+    try {
+        $v=$k.GetValue($guardName)
+        if ($null -eq $v) { return $null }
+        if ($v -isnot [string] -or $v -notin 'auto','delayed-auto','demand') { throw 'Invalid protected Windows Time guard journal.' }
+        return $v
+    } finally { $k.Dispose() }
+}
+function Test-GuardMarker {
+    if (!(Test-Path -LiteralPath ('HKLM:\'+$leaseKey))) { return $false }
+    return ($null -ne (Read-Guard))
+}
+function Write-Guard([string]$Mode) {
+    $k=Open-MachineKey $leaseKey $true
+    try { $k.SetValue($guardName,$Mode,[Microsoft.Win32.RegistryValueKind]::String);$k.Flush() } finally { $k.Dispose() }
+}
+function Clear-Guard {
+    $k=Open-MachineKey $leaseKey $true
+    try { $k.DeleteValue($guardName,$false);$k.Flush() } finally { $k.Dispose() }
+}
+function Set-Startup([string]$Mode) {
+    if ($Mode -notin 'auto','delayed-auto','demand','disabled') { throw 'Invalid startup mode.' }
+    & (Join-Path ([Environment]::SystemDirectory) 'sc.exe') config W32Time 'start=' $Mode | Out-Null
+    if ($LASTEXITCODE -ne 0 -or (Read-Startup) -ne $Mode) { throw 'Windows Time startup-type change not confirmed.' }
+}
+function Stop-Time {
+    if ((Get-Service W32Time).Status -ne 'Stopped') {
+        & (Join-Path ([Environment]::SystemDirectory) 'sc.exe') stop W32Time | Out-Null
+        (Get-Service W32Time).WaitForStatus([System.ServiceProcess.ServiceControllerStatus]::Stopped,[TimeSpan]::FromSeconds(15))
+    }
+    if ((Get-Service W32Time).Status -ne 'Stopped') { throw 'Windows Time stop not confirmed.' }
+}
+function Guard-Check {
+    Require-Installed
+    Require-Standalone
+    $s=Read-State
+    if ($s.ptpd.Count) { throw 'Cannot change Windows Time guard while ptpd exists.' }
+    $original=Read-Guard
+    if ($null -ne $original -and $s.startupMode -notin 'disabled',$original) { throw 'Windows Time startup configuration changed externally; guard journal retained.' }
+    return $s
+}
+function Acquire-Guard([bool]$AllowRunning) {
+    $s=Guard-Check
+    if ($s.state -ne 'Stopped' -and (!$AllowRunning -or $s.state -ne 'Running')) { throw 'Windows Time must be stopped before acquiring the PTP guard.' }
+    $original=Read-Guard
+    if ($null -eq $original) {
+        if ($s.startupMode -eq 'disabled') { throw 'Windows Time was already disabled outside Velvet.' }
+        Write-Guard $s.startupMode
+    }
+    if ($s.startupMode -ne 'disabled') { Set-Startup 'disabled' }
+    # Disable before stopping: an SCM trigger cannot restart the service.
+    Stop-Time
+    $s=Read-State
+    if (!$s.guarded -or $s.state -ne 'Stopped' -or $s.ptpd.Count) { throw 'Exclusive Windows Time guard not confirmed.' }
+    return $s
+}
+function Release-Guard {
+    $s=Guard-Check
+    $original=Read-Guard
+    if ($null -eq $original) { return $s }
+    if ($s.startupMode -eq 'disabled') { Set-Startup $original }
+    if ((Read-Startup) -ne $original) { throw 'Original Windows Time startup type not confirmed; guard journal retained.' }
+    Clear-Guard
+    return (Read-State)
 }
 function Require-Idle([bool]$AllowRunningTime=$false) {
     $state=Read-State
@@ -221,6 +302,10 @@ try {
     if (!$identity.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { throw 'Elevated Windows Time management requires administrator approval.' }
     switch ($Action) {
         'State' { $out=Read-State }
+        'GuardCheck' { $out=Guard-Check }
+        'GuardAcquire' { $out=Acquire-Guard $false }
+        'GuardAcquireRunning' { $out=Acquire-Guard $true }
+        'GuardRelease' { $out=Release-Guard }
         'Plan' { $out=Peer-Plan }
         'Configure' {
             if (!$ExpectedCurrentBase64 -or $ExpectedCurrentBase64.Length -gt 24000) { throw 'Explicit peer preview required.' }
@@ -234,13 +319,14 @@ try {
         'Check' {
             Require-Config
             $out=Read-State
-            if ($out.state -ne 'Stopped' -or $out.ptpd.Count) { throw 'Start the clock policy only with Windows Time stopped and no ptpd process.' }
+            if ($out.state -notin 'Stopped','Running' -or $out.ptpd.Count) { throw 'Start the clock policy only with a settled Windows Time state and no ptpd process.' }
         }
         'Start' {
             Require-Config
             $out=Read-State
-            if ($out.state -ne 'Stopped' -or $out.ptpd.Count) { throw 'Refusing Windows Time start: previous PTP exit or Windows Time stopped state not confirmed.' }
-            Start-Service -Name W32Time -ErrorAction Stop
+            if ($out.state -notin 'Stopped','Running' -or $out.ptpd.Count) { throw 'Refusing Windows Time start: previous PTP exit or settled service state not confirmed.' }
+            if ($out.guarded) { $out=Release-Guard }
+            if ($out.state -ne 'Running') { Start-Service -Name W32Time -ErrorAction Stop }
             $s=Get-Service -Name W32Time
             $s.WaitForStatus([System.ServiceProcess.ServiceControllerStatus]::Running,[TimeSpan]::FromSeconds(15))
             $out=Read-State

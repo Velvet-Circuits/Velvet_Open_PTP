@@ -3,7 +3,7 @@ $ErrorActionPreference='Stop'
 $tokens=$null;$errors=$null
 $ast=[System.Management.Automation.Language.Parser]::ParseFile((Join-Path $PSScriptRoot '..\Manage-WindowsTime.ps1'),[ref]$tokens,[ref]$errors)
 if($errors.Count){throw ($errors | Out-String)}
-foreach($name in 'Normalize-Peer','Require-Environment','Expected-Peers','Require-Config') {
+foreach($name in 'Normalize-Peer','Require-Standalone','Require-Environment','Expected-Peers','Require-Config') {
     $def=$ast.Find({param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name},$true)
     if(!$def){throw "Missing function $name"}
     . ([ScriptBlock]::Create($def.Extent.Text))
@@ -20,6 +20,7 @@ function Get-ItemProperty {
     if($LiteralPath -like '*NtpServer'){return [pscustomobject]@{Enabled=$script:serverEnabled}}
     return [pscustomobject]@{Start=$script:start}
 }
+function Test-GuardMarker { return $false }
 function Get-ChildItem { return @() }
 function Refuses([scriptblock]$Work) {
     $failed=$false;try { & $Work } catch {$failed=$true}
